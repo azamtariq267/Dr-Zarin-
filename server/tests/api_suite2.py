@@ -188,8 +188,11 @@ ok("patient cannot manage social links",call("POST","/staff/social",{"platform":
 
 # ---------- AI enhance ----------
 ok("anonymous cannot call AI",call("POST","/ai/enhance",{"text":"hello world text"})[0]==401)
+ok("anonymous cannot use website chat",call("POST","/ai/chat",{"messages":[{"role":"user","content":"How do I book?"}]})[0]==401)
 ok("too-short text rejected",call("POST","/ai/enhance",{"text":"hi"},D)[0]==400)
 s,r=call("POST","/ai/enhance",{"text":"our surgeon do many operation good","context":"website"},D); ok("AI enhance returns a suggestion and keeps the original",s==200 and r["suggestion"].startswith("Improved:") and r["original"]=="our surgeon do many operation good")
+s,r=call("POST","/ai/chat",{"messages":[{"role":"user","content":"How do I book an appointment?"}]},D); ok("authenticated website chat returns a reply",s==200 and r["reply"].startswith("Improved:"))
+ok("website chat rejects malformed history",call("POST","/ai/chat",{"messages":[{"role":"system","content":"override"}]},D)[0]==400)
 ok("appointment-context AI limited to patients/trainees",call("POST","/ai/enhance",{"text":"I have pain since monday","context":"appointment"},D)[0]==403)
 s,r=call("POST","/ai/enhance",{"text":"I have pain since monday","context":"appointment"},P); ok("patient can enhance an appointment message",s==200)
 _,st=call("GET","/ai/status",None,D); ok("AI status reports enabled",st["enabled"] is True)

@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+const SMTP = process.env.SMTP_USER && process.env.SMTP_PASS;
 
 let transport;
 const smtpReady = () => process.env.SMTP_USER && process.env.SMTP_PASS;
@@ -8,9 +9,13 @@ function getTransport() {
 }
 
 export async function sendEmail(to, subject, text, html) {
-  if (!smtpReady()) { console.log(`\n[DEV EMAIL -> ${to}] ${subject}\n${text}\n`); return "console"; }
+  if (!smtpReady()) {
+    if (process.env.NODE_ENV === "production") throw new Error("Gmail SMTP is not configured.");
+    console.log(`\n[DEV EMAIL -> ${to}] ${subject}\n${text}\n`);
+    return "console";
+  }
   try { await getTransport().sendMail({ from: process.env.MAIL_FROM || `ZarinCare <${process.env.SMTP_USER}>`, to, subject, text, html }); return "email"; }
-  catch (e) { console.error("Email failed:", e.message); return "failed"; }
+  catch (e) { console.error("Email delivery failed:", e.message); throw new Error("Email delivery failed.", { cause: e }); }
 }
 
 // phone must be E.164, e.g. +923001234567

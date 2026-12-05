@@ -1,8 +1,9 @@
 import { q, one } from "../db.js";
 import { ApiError, TZ, uid } from "../util.js";
+import { createLiveKitMeeting, livekitConfigured } from "./livekit.js";
 
-// MeetingProvider abstraction: 'zoom' creates real Zoom meetings through the server-to-server OAuth API;
-// 'manual' stores a join link the doctor pastes (Zoom, Google Meet, Teams ...). WebRTC can be added as another provider later.
+// MeetingProvider abstraction: Zoom meetings are created through server-to-server OAuth;
+// LiveKit uses a server-generated WebRTC room token; 'manual' stores a pasted meeting link.
 const env = () => ({
   accountId: process.env.ZOOM_ACCOUNT_ID, clientId: process.env.ZOOM_CLIENT_ID, clientSecret: process.env.ZOOM_CLIENT_SECRET,
   oauth: (process.env.ZOOM_OAUTH_BASE || "https://zoom.us").replace(/\/$/, ""), api: (process.env.ZOOM_API_BASE || "https://api.zoom.us/v2").replace(/\/$/, ""), host: process.env.ZOOM_HOST_USER || "me",
@@ -33,6 +34,7 @@ const settings = { host_video: true, participant_video: true, join_before_host: 
 
 export async function createZoom({ topic, startAt, durationMin, agenda = "" }) {
   const d = await zoom(`/users/${encodeURIComponent(env().host)}/meetings`, { method: "POST", body: { topic, type: 2, start_time: zoomStart(startAt), duration: durationMin, timezone: TZ, agenda, settings } });
+  if (!d.id || !d.join_url || !d.start_url) throw new ApiError(502, "Zoom returned incomplete meeting details. Check the Zoom host and meeting permissions.");
   return { provider: "zoom", providerMeetingId: String(d.id), joinUrl: d.join_url, startUrl: d.start_url, passcode: d.password || null };
 }
 
@@ -40,8 +42,8 @@ const cols = "id, provider, provider_meeting_id, join_url, start_url, passcode, 
 export const meetingFor = (kind, id, conn) => one(`SELECT ${cols} FROM meetings WHERE ${kind === "session" ? "session_id" : "appointment_id"} = ?`, [id], conn);
 
 const URL_RE = /^https:\/\/[^\s]+$/i;
-// Creates (or replaces) the meeting for an appointment/session. Without `manualUrl` and with Zoom configured, a Zoom meeting is created.
-export async function ensureMeeting({ kind, entityId, topic, startAt, durationMin, agenda, manualUrl, actorId }) {
+// Creates (or replaces) the meeting for an appointment/session. Zoom is the default provider.
+export async function ensureMeeting({ kind, entityId, topic, startAt, durationMin, agenda, manualUrl, provider = "zoom", actorId }) {
   const existing = await meetingFor(kind, entityId);
   if (manualUrl) {
     if (!URL_RE.test(manualUrl.trim())) throw new ApiError(400, "Enter a valid https meeting link.");
@@ -49,6 +51,13 @@ export async function ensureMeeting({ kind, entityId, topic, startAt, durationMi
     const m = { provider: "manual", providerMeetingId: null, joinUrl: manualUrl.trim().slice(0, 600), startUrl: null, passcode: null };
     return save(existing, m, { kind, entityId, topic, startAt, durationMin, actorId });
   }
+  if (provider === "livekit") {
+    if (!livekitConfigured()) throw new ApiError(409, "LiveKit is not connected on the server. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET.");
+    if (existing?.provider === "livekit" && existing.status !== "cancelled") return existing;
+    if (existing?.provider === "zoom") await removeProviderMeeting(existing);
+    return save(existing, createLiveKitMeeting({ sessionId: entityId }), { kind, entityId, topic, startAt, durationMin, actorId });
+  }
+  if (provider !== "zoom") throw new ApiError(400, "Choose Zoom, LiveKit, or provide a meeting link.");
   if (!zoomConfigured()) throw new ApiError(409, "Zoom is not connected on the server. Paste a meeting link instead, or add the ZOOM_* settings.", { code: "ZOOM_NOT_CONFIGURED" });
   if (existing?.provider === "zoom" && existing.status !== "cancelled") return existing;
   return save(existing, await createZoom({ topic, startAt, durationMin, agenda }), { kind, entityId, topic, startAt, durationMin, actorId });

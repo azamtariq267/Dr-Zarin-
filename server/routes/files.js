@@ -11,12 +11,13 @@ const r = Router();
 
 async function canView(u, f) {
   if (f.owner_id === u.id || isStaff(u)) return true;
-  if (f.purpose === "profile") return true;                      // profile pictures are shown across the app to signed-in users
+  if (f.purpose === "profile") return true;        
+  // profile pictures are shown across the app to signed-in users
   if (f.purpose === "media" && u.role === "trainee") return !!(await one(`SELECT 1 AS x FROM media_items m WHERE m.file_id = ? AND m.visibility IN ('public','trainees') AND ${PUBLISHED_SQL}`, [f.id]));
   return false;
 }
 
-// The only way to read a stored file. Order of checks: signed link -> site branding -> published public media -> signed-in permission.
+//read a stored file. Order of checks: signed link -> site branding -> published public media -> signed-in permission.
 r.get("/files/:id", async (req, res) => {
   const f = await one("SELECT * FROM files WHERE id = ?", [req.params.id]);
   if (!f) throw new ApiError(404, "Not found.");

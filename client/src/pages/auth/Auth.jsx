@@ -59,13 +59,13 @@ function AuthForm() {
     try {
       if (tab === "register") {
         const r = await api("/auth/register/patient", { method: "POST", body: { name: form.name, phone: form.phone, email: form.email, password: form.password } });
-        setOtp({ userId: r.userId, sentTo: r.sentTo, role: "patient" });
+        setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, role: "patient" });
       } else {
         const role = ROLE_OF[tab];
         finish(await api("/auth/login", { method: "POST", body: { identifier: form.identifier, password: form.password, role } }), role);
       }
     } catch (err) {
-      if (err.data?.code === "UNVERIFIED") setOtp({ userId: err.data.userId, sentTo: { email: "your email", phone: "your WhatsApp number" }, role: ROLE_OF[tab] });
+      if (err.data?.code === "UNVERIFIED") setOtp({ userId: err.data.userId, phone: err.data.phone, phoneProvider: err.data.phoneProvider, sentTo: err.data.sentTo, role: ROLE_OF[tab] });
       else if (err.data?.code === "PENDING") navigate(tab === "trainee" ? "/trainee-pending" : "/doctor-pending");
       else setServerErr(err.message);
     } finally { setBusy(false); }

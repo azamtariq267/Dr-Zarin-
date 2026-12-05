@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS session_participants (
 -- One meeting per appointment or per session. start_url is the host-only link and is never sent to patients/trainees.
 CREATE TABLE IF NOT EXISTS meetings (
   id VARCHAR(40) NOT NULL PRIMARY KEY,
-  provider ENUM('zoom','manual') NOT NULL, provider_meeting_id VARCHAR(40) NULL,
+  provider ENUM('zoom','livekit','manual') NOT NULL, provider_meeting_id VARCHAR(40) NULL,
   join_url VARCHAR(600) NOT NULL, start_url TEXT NULL, passcode VARCHAR(40) NULL,
   topic VARCHAR(190) NOT NULL DEFAULT '', start_at DATETIME NOT NULL, duration_min SMALLINT NOT NULL DEFAULT 30,
   timezone VARCHAR(40) NOT NULL DEFAULT 'Asia/Karachi',

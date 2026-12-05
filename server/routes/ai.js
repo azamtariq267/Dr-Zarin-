@@ -2,10 +2,9 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { requireAuth } from "../auth.js";
 import { ApiError, clean } from "../util.js";
-import { aiConfigured, enhanceText } from "../services/ai.js";
+import { aiConfigured, chatWithGemini, enhanceText } from "../services/ai.js";
 
-// "Enhance with AI": writing help only. The server holds the Gemini key; nothing medical is inferred or added,
-// and nothing is saved here - the browser shows the suggestion and the user decides whether to accept it.
+// Gemini writing help and website-navigation chat. The key stays on the server, and chat history is not persisted.
 const r = Router();
 const aiLimit = rateLimit({ windowMs: 60 * 1000, limit: Number(process.env.AI_RATE_LIMIT || 10), keyGenerator: (req) => req.user?.id || req.ip, message: { message: "Too many AI requests. Please wait a minute." } });
 const RULES = {
@@ -22,5 +21,27 @@ r.post("/ai/enhance", requireAuth(), aiLimit, async (req, res) => {
   if (ctx === "appointment" && !["patient", "trainee"].includes(req.user.role)) throw new ApiError(403, "Not allowed.");
   const suggestion = clean(await enhanceText({ text, system: `${RULES[ctx]} ${SUFFIX}` }), 2000);
   res.json({ original: text, suggestion });
+});
+
+r.post("/ai/chat", requireAuth(), aiLimit, async (req, res) => {
+  const messages = req.body?.messages;
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 12) {
+    throw new ApiError(400, "Send between 1 and 12 chat messages.");
+  }
+  let total = 0;
+  const safeMessages = messages.map((message) => {
+    if (!["user", "assistant"].includes(message?.role) || typeof message?.content !== "string") {
+      throw new ApiError(400, "The chat message format is invalid.");
+    }
+    const content = message.content.trim();
+    if (!content || content.length > 1200) throw new ApiError(400, "Each chat message must be 1–1,200 characters.");
+    total += content.length;
+    return { role: message.role, content };
+  });
+  if (total > 6000) throw new ApiError(400, "Keep the conversation under 6,000 characters.");
+  if (safeMessages.at(-1).role !== "user") throw new ApiError(400, "Send a message to continue the chat.");
+  const reply = await chatWithGemini(safeMessages);
+  if (reply.length > 1200) throw new ApiError(502, "Gemini returned a reply that was too long. Please try a shorter question.");
+  res.json({ reply });
 });
 export default r;

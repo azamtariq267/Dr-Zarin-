@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { ApiError } from "../util.js";
 
-// Google Gemini service for "Enhance with AI" (writing help only).
+// Google Gemini service for controlled writing assistance and the website-navigation chat.
 // - The API key and model come from server/.env (GEMINI_API_KEY, GEMINI_MODEL); the browser never sees them.
 // - Transient failures (HTTP 500/502/503/504, timeouts, dropped connections) are retried a few times with
 //   exponential backoff and jitter. Bad keys, unknown models, bad requests and quota errors are NOT retried.
@@ -47,14 +47,14 @@ const RETRYABLE = new Set(["transient", "timeout", "network"]);
 
 // What the user sees. Details (status, kind) go to the server log only; the key and the text are never logged.
 const FAILURES = {
-  key: [502, "AI_KEY_REJECTED", "The AI service is not set up correctly on this server. You can still edit the text manually."],
-  model: [502, "AI_MODEL_UNAVAILABLE", "The configured AI model is not available. You can still edit the text manually."],
-  quota: [429, "AI_QUOTA_REACHED", "The AI service has reached its usage limit. Please try again later or edit the text manually."],
-  bad_request: [502, "AI_REQUEST_REJECTED", "The AI service could not process this text. Edit it manually or try shorter text."],
-  timeout: [504, "AI_TIMEOUT", "The AI service took too long to answer. Please try again or edit the text manually."],
-  network: [503, "AI_TEMPORARILY_UNAVAILABLE", "The AI service could not be reached. Please try again or edit the text manually."],
-  transient: [503, "AI_TEMPORARILY_UNAVAILABLE", "The AI service is busy right now. Please try again in a moment or edit the text manually."],
-  unknown: [502, "AI_ERROR", "The AI service returned an error. Edit the text manually or try again."],
+  key: [502, "AI_KEY_REJECTED", "Gemini is not set up correctly on this server. Please contact the site administrator."],
+  model: [502, "AI_MODEL_UNAVAILABLE", "The configured Gemini model is unavailable. Please contact the site administrator."],
+  quota: [429, "AI_QUOTA_REACHED", "Gemini has reached its usage limit. Please try again later."],
+  bad_request: [502, "AI_REQUEST_REJECTED", "Gemini could not process this request. Please try shorter text or rephrase your question."],
+  timeout: [504, "AI_TIMEOUT", "Gemini took too long to respond. Please try again."],
+  network: [503, "AI_TEMPORARILY_UNAVAILABLE", "Gemini could not be reached. Please try again later."],
+  transient: [503, "AI_TEMPORARILY_UNAVAILABLE", "Gemini is busy right now. Please try again in a moment."],
+  unknown: [502, "AI_ERROR", "Gemini returned an error. Please try again."],
 };
 const failure = (kind) => { const [status, code, message] = FAILURES[kind] || FAILURES.unknown; return new ApiError(status, message, { code }); };
 
@@ -65,24 +65,23 @@ const backoffMs = (attempt) => Math.random() * Math.min(4000, Number(process.env
 function readText(response) {
   const reason = response?.promptFeedback?.blockReason || response?.candidates?.[0]?.finishReason;
   if (response?.promptFeedback?.blockReason || ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"].includes(reason)) {
-    throw new ApiError(422, "The AI service declined to rewrite this text. Please edit it manually.", { code: "AI_BLOCKED" });
+    throw new ApiError(422, "Gemini declined this request. Please rephrase your text or question.", { code: "AI_BLOCKED" });
   }
   const parts = response?.candidates?.[0]?.content?.parts || [];
   const out = parts.map((p) => (typeof p.text === "string" && !p.thought ? p.text : "")).join(" ").trim();
-  if (!out) throw new ApiError(502, "The AI service returned no text. Edit the text manually or try again.", { code: "AI_EMPTY_RESPONSE" });
+  if (!out) throw new ApiError(502, "Gemini returned no response. Please try again.", { code: "AI_EMPTY_RESPONSE" });
   return out;
 }
 
-// Rewrites `text` following the `system` instructions. Returns the suggestion; never saves anything.
-export async function enhanceText({ text, system }) {
-  if (!aiConfigured()) throw new ApiError(503, "AI enhancement is not configured on this server. You can still edit the text manually.", { code: "AI_NOT_CONFIGURED" });
+async function generate({ contents, system, maxOutputTokens }) {
+  if (!aiConfigured()) throw new ApiError(503, "Gemini is not configured on this server. You can continue without AI.", { code: "AI_NOT_CONFIGURED" });
   const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await getClient().models.generateContent({
         model,
-        contents: text,
-        config: { systemInstruction: system, maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0.3 },
+        contents,
+        config: { systemInstruction: system, maxOutputTokens, temperature: 0.3 },
       });
       return readText(response);
     } catch (err) {
@@ -93,4 +92,25 @@ export async function enhanceText({ text, system }) {
       throw failure(kind);
     }
   }
+}
+
+// Rewrites `text` following the `system` instructions. Returns the suggestion; never saves anything.
+export async function enhanceText({ text, system }) {
+  return generate({ contents: text, system, maxOutputTokens: MAX_OUTPUT_TOKENS });
+}
+
+const CHAT_SYSTEM = [
+  "You are the ZarinCare website assistant. Help users navigate this website and explain registration, appointment booking, and public educational pages.",
+  "You cannot access user accounts, appointments, medical records, schedules, or live website data. Never claim that you have checked or changed anything.",
+  "Do not diagnose, assess symptoms, interpret test results, recommend treatment, or prescribe medicine. Do not ask for health or identifying details.",
+  "For personal clinical questions, direct the user to their doctor. For an emergency, tell them to contact local emergency services immediately.",
+  "Be concise, kind, and clear. If you do not know a website detail, say so and direct the user to the Contact page.",
+].join(" ");
+
+export async function chatWithGemini(messages) {
+  const contents = messages.map(({ role, content }) => ({
+    role: role === "assistant" ? "model" : "user",
+    parts: [{ text: content }],
+  }));
+  return generate({ contents, system: CHAT_SYSTEM, maxOutputTokens: 1024 });
 }

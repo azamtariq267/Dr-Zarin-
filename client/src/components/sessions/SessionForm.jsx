@@ -8,11 +8,11 @@ const TYPES = [["lecture", "Trainee lecture"], ["training", "Surgical training c
 const ACCESS = [["public", "Public", "Anyone can join or watch."], ["trainees", "Registered trainees", "Only signed-in, approved trainee accounts."], ["selected", "Selected participants", "Only the trainees you choose. Access applies to this session only."]];
 const REC = [["none", "No recording shared"], ["public", "Public"], ["trainees", "Registered trainees"], ["selected", "Selected participants"]];
 
-export default function SessionForm({ session, zoom, onClose, onSaved }) {
+export default function SessionForm({ session, zoom, livekit, onClose, onSaved }) {
   const edit = !!session;
   const trainees = useFetch("/doctor/trainees");
   const [f, setF] = useState({ title: session?.title || "", description: session?.description || "", type: session?.type || "lecture", presenter: session?.presenter || "", date: session?.date || "", time: session ? session.startAt.slice(11, 16) : "17:00", durationMin: session?.durationMin || 60, access: session?.access || "trainees", chatEnabled: session?.chatEnabled ?? true, recordingAccess: session?.recordingAccess || "none" });
-  const [meeting, setMeeting] = useState(zoom ? "zoom" : "later"); const [url, setUrl] = useState("");
+  const [meeting, setMeeting] = useState(zoom ? "zoom" : livekit ? "livekit" : "later"); const [url, setUrl] = useState("");
   const [ids, setIds] = useState([]); const [q, setQ] = useState("");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState("");
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
@@ -24,11 +24,12 @@ export default function SessionForm({ session, zoom, onClose, onSaved }) {
     if (!f.date || !f.time) return setErr("Choose the start date and time.");
     if (!edit && status === "scheduled" && f.date < todayISO()) return setErr("The start date cannot be in the past.");
     if (!edit && f.access === "selected" && status === "scheduled" && !ids.length) return setErr("Select at least one participant, or save as a draft.");
+    if (!edit && status === "scheduled" && meeting === "later") return setErr("Create a Zoom or LiveKit meeting, or provide an HTTPS meeting link before publishing.");
     if (meeting === "link" && !/^https:\/\/\S+$/i.test(url.trim())) return setErr("Enter a valid https meeting link.");
     setBusy(status);
     try {
       const body = { ...f, durationMin: Number(f.durationMin) };
-      const r = edit ? await api(`/doctor/sessions/${session.id}`, { method: "PUT", body }) : await api("/doctor/sessions", { method: "POST", body: { ...body, status, participantIds: ids, createMeeting: meeting === "zoom", meetingUrl: meeting === "link" ? url.trim() : undefined } });
+      const r = edit ? await api(`/doctor/sessions/${session.id}`, { method: "PUT", body }) : await api("/doctor/sessions", { method: "POST", body: { ...body, status, participantIds: ids, createMeeting: meeting === "zoom" || meeting === "livekit", meetingProvider: meeting, meetingUrl: meeting === "link" ? url.trim() : undefined } });
       onSaved(r);
     } catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
@@ -62,6 +63,7 @@ export default function SessionForm({ session, zoom, onClose, onSaved }) {
             <legend className="mb-1.5 text-sm font-medium">Video meeting</legend>
             <div className="space-y-2 text-sm">
               <label className="flex items-center gap-2"><input type="radio" name="mt" checked={meeting === "zoom"} disabled={!zoom} onChange={() => setMeeting("zoom")} className="accent-purple-600" />Create a Zoom meeting automatically {!zoom && <span className="theme-muted text-xs">(Zoom is not connected on the server)</span>}</label>
+              <label className="flex items-center gap-2"><input type="radio" name="mt" checked={meeting === "livekit"} disabled={!livekit} onChange={() => setMeeting("livekit")} className="accent-purple-600" />Create a LiveKit WebRTC room {!livekit && <span className="theme-muted text-xs">(LiveKit is not connected on the server)</span>}</label>
               <label className="flex items-center gap-2"><input type="radio" name="mt" checked={meeting === "link"} onChange={() => setMeeting("link")} className="accent-purple-600" />I will paste a meeting link</label>
               {meeting === "link" && <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://zoom.us/j/..." aria-label="Meeting link" className={inputCls()} />}
               <label className="flex items-center gap-2"><input type="radio" name="mt" checked={meeting === "later"} onChange={() => setMeeting("later")} className="accent-purple-600" />Add the meeting later</label>
@@ -69,7 +71,7 @@ export default function SessionForm({ session, zoom, onClose, onSaved }) {
           </fieldset>
         )}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.chatEnabled} onChange={set("chatEnabled")} className="size-4 accent-purple-600" />Allow chat during the session (uses the meeting provider's chat)</label>
-        {edit && <p className="theme-muted text-xs">Changing the date or time postpones the session. The Zoom meeting is updated and invited trainees are notified.</p>}
+        {edit && <p className="theme-muted text-xs">Changing the date or time postpones the session and invited trainees are notified. Zoom meetings are updated automatically.</p>}
         <Alert>{err}</Alert>
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Cancel</Button>

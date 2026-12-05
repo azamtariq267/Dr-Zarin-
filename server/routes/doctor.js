@@ -5,6 +5,7 @@ import { ApiError, ISO, clean, isoUtc, notify, todayPK } from "../util.js";
 import { addTimeOff, availabilityFor, removeTimeOff, saveWeekly } from "../services/availability.js";
 import { createAppointment, getRow, listFor, mapAppt, postpone, removeAppointment, setStatus, setupMeeting } from "../services/appointments.js";
 import { cancelMeeting, zoomConfigured } from "../services/meetings.js";
+import { livekitConfigured } from "../services/livekit.js";
 import { getUser, publicUser, settingsOf } from "../services/users.js";
 import { j } from "../util.js";
 
@@ -37,7 +38,7 @@ r.get("/doctor/patients", doc, async (req, res) => {
 r.get("/doctor/people", doc, async (req, res) => {
   const s = String(req.query.q || "").trim(); if (s.length < 2) return res.json([]);
   const like = `%${s.replace(/[%_]/g, "")}%`;
-  res.json(await q("SELECT id, name, phone, role FROM users WHERE role IN ('patient','trainee') AND status = 'approved' AND verified = 1 AND (name LIKE ? OR phone LIKE ? OR email LIKE ?) ORDER BY name LIMIT 15", [like, like, like]));
+  res.json(await q("SELECT id, name, phone, role FROM users WHERE role IN ('patient','trainee') AND status = 'approved' AND verified = 1 AND disabled_at IS NULL AND (name LIKE ? OR phone LIKE ? OR email LIKE ?) ORDER BY name LIMIT 15", [like, like, like]));
 });
 
 // ---- appointment management: accept, postpone, cancel, delete, schedule, Zoom ----
@@ -59,7 +60,7 @@ r.delete("/doctor/appointments/:id/meeting", doc, async (req, res) => {
   const w = await cancelMeeting("appointment", a.id, { remove: true });
   res.json({ ...mapAppt(await getRow(a.id), "doctor"), warning: w.warning });
 });
-r.get("/doctor/integrations", doc, (_, res) => res.json({ zoom: zoomConfigured() }));
+r.get("/doctor/integrations", doc, (_, res) => res.json({ zoom: zoomConfigured(), livekit: livekitConfigured() }));
 r.get("/doctor/appointments/:id/history", doc, async (req, res) => {
   const a = await getRow(req.params.id); if (!a || a.doctor_id !== req.user.id) throw new ApiError(404, "Appointment not found.");
   res.json((await q("SELECT e.action, e.details, e.created_at, u.name AS actor FROM appointment_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.appointment_id = ? ORDER BY e.id", [a.id])).map((e) => ({ action: e.action, details: j(e.details, {}), actor: e.actor, at: isoUtc(e.created_at) })));
@@ -105,7 +106,7 @@ r.put("/doctor/profile", doc, async (req, res) => {
 });
 
 // ---- trainee approvals ----
-r.get("/doctor/trainees", staff, async (req, res) => res.json((await q("SELECT u.id, u.name, u.email, u.phone, u.status, u.verified, u.created_at, t.institution, t.training_level FROM users u LEFT JOIN trainee_profiles t ON t.user_id = u.id WHERE u.role = 'trainee' ORDER BY u.status = 'pending' DESC, u.name")).map((t) => ({ id: t.id, name: t.name, email: t.email, phone: t.phone, status: t.status, verified: !!t.verified, institution: t.institution || "", trainingLevel: t.training_level || "", createdAt: isoUtc(t.created_at) }))));
+r.get("/doctor/trainees", staff, async (req, res) => res.json((await q("SELECT u.id, u.name, u.email, u.phone, u.status, u.verified, u.created_at, t.institution, t.training_level FROM users u LEFT JOIN trainee_profiles t ON t.user_id = u.id WHERE u.role = 'trainee' AND u.disabled_at IS NULL ORDER BY u.status = 'pending' DESC, u.name")).map((t) => ({ id: t.id, name: t.name, email: t.email, phone: t.phone, status: t.status, verified: !!t.verified, institution: t.institution || "", trainingLevel: t.training_level || "", createdAt: isoUtc(t.created_at) }))));
 r.patch("/doctor/trainees/:id", staff, async (req, res) => {
   const st = req.body?.status; const u = await getUser(req.params.id);
   if (!u || u.role !== "trainee" || !["approved", "rejected"].includes(st)) throw new ApiError(400, "Invalid request.");

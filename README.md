@@ -2,7 +2,7 @@
 
 Doctor website, patient portal, trainee portal and doctor/admin dashboard for **Prof. Dr. Muhammad Zarin**.
 
-**Stack:** React 19 + Vite + Tailwind 4 (client) · Node.js + Express 5 (server) · **MySQL 8** (`mysql2`) · JWT auth · Zoom meetings (server-to-server OAuth).
+**Stack:** React 19 + Vite + Tailwind 4 (client) · Node.js + Express 5 (server) · **MySQL 8** (`mysql2`) · JWT auth · Zoom meetings and LiveKit WebRTC sessions.
 
 ## Quick start
 
@@ -16,7 +16,7 @@ Requirements: Node.js 20+, MySQL 8 (MySQL Workbench is fine for browsing).
 cd server
 cp .env.example .env        # set DB_USER / DB_PASSWORD, JWT_SECRET, ADMIN_KEY
 npm install
-npm run dev                 # creates the tables, seeds demo accounts, starts on :5000
+npm run dev                 # creates the tables, starts on :5000 (demo seeding is off by default)
 
 # 3. Client (second terminal)
 cd client
@@ -24,16 +24,9 @@ npm install
 npm run dev                 # http://localhost:5173
 ```
 
-Demo accounts (created only into an empty database, disable with `SEED_DEMO=false`):
+Demo users are not created by default. `SEED_DEMO=true` and `npm run seed` are local-development utilities only; both are blocked in production. Existing seed accounts in the configured database are disabled by migration `005_disable_seeded_demo_accounts.sql`, while their linked history is retained.
 
-| Role | Login | Password |
-|---|---|---|
-| Doctor | doctor@zarincare.pk (Doctor tab) | Doctor@123 |
-| Administrator | admin@zarincare.pk at /admin-login | Admin@12345 |
-| Patient | patient@zarincare.pk | Patient@123 |
-| Trainee | trainee@zarincare.pk (Trainee tab) | Trainee@123 |
-
-Verification codes (OTP) and password-reset links are printed in the server console until SMTP/WhatsApp credentials are set.
+In local development without Firebase, verification codes are printed to the server console and optionally sent by WhatsApp. Production requires Firebase Phone Authentication and Gmail SMTP; both phone and email must be verified before an account is activated.
 
 ### Database commands
 ```bash
@@ -52,12 +45,23 @@ The schema is in `server/sql/schema.sql` and can also be run directly in MySQL W
 | `JWT_SECRET`, `ADMIN_KEY` | **Required in production.** Token signing; header key for PMDC approvals at `/admin` |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | MySQL connection |
 | `STORAGE_DIR`, `MAX_UPLOAD_MB` | Private upload folder (default `server/storage`, never web-served) and the largest upload (default 200 MB) |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional "Enhance with AI" writing help using the Google Gemini API. The key stays on the server. Without a key the button explains that AI is not configured and manual editing still works. Run `npm run ai:check` in `server/` to test your key and model against the real service |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional website assistant chat and "Enhance with AI" writing help using Google Gemini. The key stays on the server. Run `npm run ai:check` in `server/` to test your key and model against the real service |
 | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`, `ZOOM_HOST_USER` | Zoom (optional, see below) |
-| `SMTP_*`, `TWILIO_*` or `WA_*` | Email and WhatsApp delivery (optional) |
+| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Optional LiveKit WebRTC provider for live sessions. The API secret stays on the server |
+| `SMTP_USER`, `SMTP_PASS`, `SMTP_HOST`, `SMTP_PORT` | Gmail verification/reset email. Use a Gmail App Password. Required in production |
+| `FIREBASE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` | Firebase Admin project and server credentials for verifying Firebase Phone Auth ID tokens. Required in production; keep service-account files outside the repository |
+| `TWILIO_*` or `WA_*` | Optional WhatsApp delivery for local development |
 | `RATE_LIMIT_MAX` | Auth attempts per 15 minutes per IP (default 40) |
 
-Client: `VITE_API_URL` (default `http://localhost:5000/api`).
+Client: copy `client/.env.example` to `client/.env.local`, configure the Firebase web app values, and set `VITE_API_URL` (default `http://localhost:5000/api`). Firebase's phone sign-in provider must be enabled and the site hostname must be listed under Firebase Authentication's authorized domains. The browser sends Firebase ID tokens to the API; the server checks their signature and phone number before marking the account verified.
+
+### Production setup
+
+1. Configure a reachable MySQL 8 instance with `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` in `server/.env`. The API uses MySQL as its source of truth; it does not connect to a made-up or bundled database.
+2. Create a Firebase project, enable **Authentication → Phone**, configure the client values in `client/.env.local`, and set the matching `FIREBASE_PROJECT_ID` on the server. Provide Firebase Admin credentials using `GOOGLE_APPLICATION_CREDENTIALS` or the hosting platform's Application Default Credentials. Do not commit the service-account JSON file.
+3. Enable 2-Step Verification for the Gmail sender and create an App Password. Set `SMTP_USER` and `SMTP_PASS` on the server. Registration uses email codes sent through this SMTP account.
+4. Put `GEMINI_API_KEY` only in `server/.env` or the server's secret manager. The `/chat` assistant is limited to website help, does not save conversations, and is not for medical advice. "Enhance with AI" remains a separate writing tool.
+5. Set `NODE_ENV=production`, `JWT_SECRET`, `ADMIN_KEY`, and `CLIENT_URL`, then run `npm run migrate` in `server/` and start the API. Production startup refuses to run when Firebase or Gmail verification settings are missing. Demo seeding is opt-in for local development and blocked in production.
 
 ## Zoom setup
 
@@ -66,8 +70,19 @@ Client: `VITE_API_URL` (default `http://localhost:5000/api`).
 3. Copy Account ID, Client ID and Client Secret into `server/.env`, restart the server.
 4. The Appointments and Live sessions pages show **"Zoom is connected"**.
 
-Without credentials the system still works: the doctor pastes a Zoom/Meet link for each appointment or session.
+Without credentials the system still works: the doctor pastes a Zoom/Meet link for each appointment or session. The Zoom integration is not active until its server credentials are configured.
 The host (`start_url`) link is stored server-side and returned only to the doctor; patients and trainees only receive the join link, and only after the appointment is confirmed or the session is open to them.
+
+For live sessions, publishing requires a configured Zoom or LiveKit meeting, or an HTTPS meeting link. A provider setup failure leaves the session saved as an unpublished draft and does not notify invitees. Verified, approved accounts receive in-app notifications when a session is published, rescheduled or cancelled, plus 15-minute and start-time reminders; the scheduler checks every 30 seconds. At the scheduled time the doctor still needs to start the session from the dashboard. For Zoom, the host opens the Zoom host link; for LiveKit, the doctor joins the in-app room. LiveKit tokens are short-lived and issued only after the API checks the session's live status and audience access. LiveKit provides browser audio, video, and in-room chat; production camera/microphone access requires HTTPS. This supports live sessions; online patient appointments continue to use Zoom or pasted meeting links.
+
+### LiveKit setup (optional)
+
+1. Create a LiveKit Cloud project or deploy a LiveKit server with the required public WebSocket endpoint and media/TURN networking.
+2. Set `LIVEKIT_URL` (for example `wss://<project>.livekit.cloud`), `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` in the server environment. Never put the API secret in client configuration.
+3. Run `npm run migrate` in `server/` to apply the meeting-provider schema update, then restart the API.
+4. Create a session and select **LiveKit WebRTC room**. Publishing and the existing notification flow remain the same; when the doctor starts the session, authorized attendees can join from the public, trainee, or invitation-only session page.
+
+Room media is relayed by LiveKit (an SFU), not directly peer-to-peer. Configure the LiveKit deployment's network/firewall/TURN requirements for your hosting environment. This app does not automatically record LiveKit rooms; recording requires separately configured LiveKit Egress and a protected recording-storage workflow.
 
 **Status of the Zoom integration:** the request flow (token, create, reschedule, delete) is implemented and tested against a local stand-in for the Zoom API. It has **not yet been run against a real Zoom account**, so test it once with your credentials.
 
@@ -80,6 +95,8 @@ The host (`start_url`) link is stored server-side and returned only to the docto
 - **Gallery:** category, type and text filters, load-more pagination, viewer with next/previous, deep links.
 - **Profile pictures for all four roles** (patient, doctor, trainee, admin): choose from gallery, take a photo (camera is requested only after you click "Take photo" and always stopped afterwards), crop/zoom preview, replace, delete. Camera access needs HTTPS or localhost. A user can only change their own picture (the id always comes from the login token).
 - **Enhance with AI** (media descriptions, site text): shows your original beside the suggestion, lets you edit it, and changes nothing until you accept.
+
+**ZarinCare Assistant** (`/chat`): authenticated users can ask about website navigation and appointments. Conversations stay in browser memory only; users are warned not to include medical or identifying information. The assistant does not provide medical advice.
 
 ### File security
 Uploaded files live in `server/storage`, outside any public folder. The only way to read one is `GET /api/files/:id`, which allows: a short-lived signed link, site branding images, published public media, or a signed-in user who is permitted (owner, staff, or a trainee for trainee-visible media). The real file bytes decide the type (JPEG/PNG/WebP/GIF, MP4/WebM, PDF); renamed executables, SVG and HTML are rejected. A file is deleted from disk only when nothing references it.
@@ -108,7 +125,7 @@ Uploaded files live in `server/storage`, outside any public folder. The only way
 
 ## Automated tests
 
-`server/tests/api_suite.py` runs **100 API checks** (auth and roles, availability, booking rules, Zoom requests, postpone/cancel/delete, follow-ups, session access, recordings, data isolation). `server/tests/api_suite2.py` runs **131 more** (password policy, admin role, profile pictures for all four roles, upload validation, signed links, media library, slider/gallery visibility rules, scheduling, site content, social links, AI enhance, audit log). Both are Python 3, standard library only.
+`server/tests/api_suite.py` runs **100 API checks** (auth and roles, availability, booking rules, Zoom requests, postpone/cancel/delete, follow-ups, session access, recordings, data isolation). `server/tests/api_suite2.py` runs **134 more** (password policy, admin role, profile pictures for all four roles, upload validation, signed links, media library, slider/gallery visibility rules, scheduling, site content, social links, AI enhance/chat, audit log). Both are Python 3, standard library only.
 
 ```bash
 node server/tests/mock-zoom.mjs &            # local stand-in for Zoom (NOT real Zoom)
@@ -117,12 +134,12 @@ node server/tests/mock-zoom.mjs &            # local stand-in for Zoom (NOT real
 #   ZOOM_OAUTH_BASE=http://localhost:9999 ZOOM_API_BASE=http://localhost:9999/v2 RATE_LIMIT_MAX=1000 node index.js
 python3 server/tests/api_suite.py            # needs an empty database (demo seed)
 python3 server/tests/api_suite2.py           # run right after suite 1 on the same database
-cd server && npm run test:ai                 # 11 unit tests of the Gemini service (errors, retries, timeouts) against the stand-in; no database needed
+cd server && npm run test:ai                 # 12 unit tests of the Gemini service (errors, retries, timeouts, chat) against the stand-in; no database needed
 ```
 
 ## Not built yet (honest status)
 
-Planned in `docs/ARCHITECTURE.md`, not in this version: private messaging with voice messages, in-session chat (Zoom's own chat is used), consultation completion with prescriptions and investigation orders, patient documents / vouchers / payment proof uploads, two-factor authentication / CAPTCHA / login alerts, configurable fees and disease categories, the patient-facing AI chat assistant, and any decentralised components (see the architecture document: no blockchain is included, by design).
+Planned in `docs/ARCHITECTURE.md`, not in this version: private messaging with voice messages, in-session chat (Zoom's own chat is used), consultation completion with prescriptions and investigation orders, patient documents / vouchers / payment proof uploads, two-factor authentication / login alerts, configurable fees and disease categories, and any decentralised components (see the architecture document: no blockchain is included, by design).
 
 ## Known limitations
 
@@ -131,5 +148,5 @@ Planned in `docs/ARCHITECTURE.md`, not in this version: private messaging with v
 - Doctor profile gallery/certificate images from the old version are still stored as data URLs in MySQL; use the media library for new content.
 - The About page shows the admin-written introduction and sections above the existing built-in timeline; the timeline itself is not editable yet.
 - Large video uploads go to local disk storage; for production use object storage (S3-compatible) behind the same `/api/files` checks.
-- "Enhance with AI" was tested against a local stand-in for the AI service, not the live API.
+- Gemini integration can be checked against the configured live key with `npm run ai:check`; automated tests use a local stand-in.
 - Times use Pakistan time (Asia/Karachi) for appointments and sessions.

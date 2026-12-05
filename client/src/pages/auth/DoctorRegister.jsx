@@ -79,7 +79,7 @@ export default function DoctorRegister() {
     setErrors(e);
     if (Object.keys(e).length) return;
     setBusy(true);
-    try { const r = await api("/auth/register/doctor", { method: "POST", body: f }); setOtp({ userId: r.userId, sentTo: r.sentTo }); }
+    try { const r = await api("/auth/register/doctor", { method: "POST", body: f }); setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo }); }
     catch (err) { setServerErr(err.message); } finally { setBusy(false); }
   };
 

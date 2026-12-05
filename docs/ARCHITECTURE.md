@@ -5,17 +5,21 @@
 React (Vite)  --HTTPS/JSON-->  Express API  --mysql2-->  MySQL 8
                                    |
                                    +--> Zoom REST API (server-to-server OAuth)
-                                   +--> SMTP / WhatsApp (OTP, reset links)
+                                   +--> LiveKit SFU (WebRTC sessions; server-minted access tokens)
+                                   +--> Firebase Phone Auth + Gmail SMTP (registration verification)
+                                   +--> SMTP / WhatsApp (reset links / local development)
+                                   +--> Google Gemini API (website chat and writing enhancement)
 ```
-The browser never talks to Zoom or MySQL. Zoom credentials and host links stay on the server.
+The browser never talks to Zoom or MySQL. Zoom credentials, LiveKit API secrets, and host-only details stay on the server.
 
 ## Server modules (`server/`)
 | File | Responsibility |
 |---|---|
-| `auth.js` | registration (patient, trainee, doctor), OTP, login, password reset, `requireAuth(role)` |
+| `auth.js` | registration (patient, trainee, doctor), email OTP + verified Firebase phone token, login, password reset, `requireAuth(role)` |
 | `services/availability.js` | weekly hours per center + virtual "online" center, time off, slot generation |
 | `services/appointments.js` | create, state machine, postpone, delete, follow-up policy, audit events |
-| `services/meetings.js` | MeetingProvider: `zoom` (S2S OAuth) and `manual` link; host/join link separation |
+| `services/meetings.js` | MeetingProvider: `zoom` (S2S OAuth), `livekit` (WebRTC room), and `manual` link; host/join link separation |
+| `services/livekit.js` | LiveKit configuration, room links, and short-lived access-token grants |
 | `routes/public.js` · `patient.js` · `doctor.js` · `sessions.js` | HTTP endpoints by audience |
 | `migrate.js`, `seed.js`, `sql/schema.sql` | schema, demo data, legacy JSON import |
 
@@ -32,7 +36,7 @@ erDiagram
   appointments ||--o{ appointment_events : audit
   appointments ||--o| appointments : "follow_up_of"
   users ||--o{ sessions : hosts
-  sessions ||--o| meetings : "zoom"
+  sessions ||--o| meetings : "zoom / LiveKit / manual"
   sessions ||--o{ session_participants : invites
   users ||--o{ session_participants : invited
   users ||--o{ availability_weekly : sets
@@ -55,17 +59,25 @@ Accepting an online appointment creates the Zoom meeting; postponing patches it;
 ## Session access
 | Mode | Who may see title / join link / recording |
 |---|---|
-| public | everyone |
+| public | everyone can see the session listing; a LiveKit join link is issued only while the host has the session live |
 | trainees | approved, signed-in trainees (and the host) |
 | selected | only trainees in `session_participants` (and the host) |
 Recording access is a separate setting. "Live" is set only by the host's Start action.
 
+LiveKit room tokens are issued only for a live session after applying the same public/trainee/selected-participant checks. The room name is the session ID; the client receives a short-lived participant token, never the API secret. LiveKit's SFU carries browser audio/video and optional data chat. Online appointments continue to use Zoom or manual links.
+
 ## Decentralised technology: what is and is not used
 - **Implemented:** none. This version contains no blockchain, wallet, token or smart contract.
-- **Meetings:** Zoom is centrally hosted. A future WebRTC provider would be peer-to-peer for 1:1 calls, but still needs a signalling server and TURN relays; group calls need an SFU.
+- **Meetings:** Zoom is centrally hosted. LiveKit is used as the configured SFU for browser WebRTC live sessions; its server URL and API credentials must be provisioned separately. WebRTC media is not peer-to-peer in this configuration.
 - **Identity:** accounts are conventional (JWT + database). They are not decentralised identity. DIDs / verifiable credentials for trainee certificates are a possible future, optional addition.
 - **Storage:** IPFS would only be suitable for public educational material. Patient records, prescriptions, messages and private recordings must stay in access-controlled storage.
 The platform is therefore a conventional, access-controlled healthcare application; any future decentralised parts would be selected, optional components.
+
+## Verification and Gemini assistant
+- In production, the client uses Firebase Phone Authentication with reCAPTCHA; the API verifies the resulting Firebase ID token with Firebase Admin and checks its phone number against the MySQL account.
+- Email verification codes are sent through Gmail SMTP. The account is marked verified only after the email code and Firebase phone token both pass. Local development without Firebase retains the legacy email/WhatsApp code path and is not suitable for production.
+- Firebase web configuration is public client configuration; Firebase Admin credentials and Gemini API keys stay on the server. Production startup requires Firebase project and Gmail SMTP settings.
+- The `/chat` assistant is an authenticated, non-persistent website-navigation helper. It does not answer clinical questions or have access to account data. The existing AI writing-enhancement endpoint remains a separate feature.
 
 ## Files, media and website content (added in v7)
 ```mermaid

@@ -10,6 +10,7 @@
     "seed": "node migrate.js --seed",
     "test": "python3 tests/api_suite.py",
     "test:ai": "node --test tests/ai-service.test.mjs",
+    "test:livekit": "node --test tests/livekit.test.mjs",
     "ai:check": "node scripts/ai-check.mjs"
   },
   "dependencies": {
@@ -19,8 +20,10 @@
     "dotenv": "^17.2.0",
     "express": "^5.1.0",
     "express-rate-limit": "^7.5.0",
+    "firebase-admin": "^14.5.1",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
+    "livekit-server-sdk": "^2.20.1",
     "multer": "^2.4.0",
     "mysql2": "^3.14.0",
     "nodemailer": "^10.3.1"

@@ -1,15 +1,19 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
 import { q, one, tx } from "../db.js";
 import { requireAuth } from "../auth.js";
 import { ApiError, ISO, clean, isoUtc, label24, notify, sqlTime12, todayPK, uid } from "../util.js";
 import { cancelMeeting, ensureMeeting, meetingFor, meetingView, rescheduleMeeting, setMeetingStatus } from "../services/meetings.js";
+import { createLiveKitToken, livekitConfigured } from "../services/livekit.js";
+import { sessionAudience } from "../services/session-notifications.js";
 import { getUser } from "../services/users.js";
 
-// Education sessions: classes, conferences and public events with Zoom (or a pasted) meeting.
+// Education sessions: classes, conferences and public events with Zoom, LiveKit, or a pasted meeting link.
 // Access is decided on the server for every request; hidden buttons are never the boundary.
 const r = Router();
 const doc = requireAuth("doctor"), trainee = requireAuth("trainee");
+const livekitTokenLimit = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false, message: { message: "Too many session join requests. Please wait a minute." } });
 const TYPES = ["conference", "lecture", "training", "awareness", "patient-education", "consultation", "other"];
 const ACCESS = ["public", "trainees", "selected"];
 const REC = ["public", "trainees", "selected", "none"];
@@ -35,7 +39,7 @@ async function mapSession(s, u, { host = false } = {}) {
     startAt: s.start_at, date: s.start_at.slice(0, 10), time: sqlTime12(s.start_at.slice(11)), durationMin: s.duration_min, timezone: s.timezone,
     access: s.access, status: s.status, chatEnabled: !!s.chat_enabled, summary: s.summary || "", invited,
     hasRecording: !!s.recording_url, recordingUrl: recOk ? s.recording_url : null, recordingAccess: host ? s.recording_access : undefined,
-    joinUrl: can && open && m && m.status !== "cancelled" ? m.join_url : null, passcode: can && open && m ? m.passcode : null,
+    joinUrl: can && open && m && m.status !== "cancelled" && (m.provider !== "livekit" || s.status === "live") ? m.join_url : null, passcode: can && open && m ? m.passcode : null,
     hasMeeting: !!m, meeting: host ? meetingView(m, { host: true }) : undefined, participantCount: host ? s.participant_count : undefined,
     createdAt: isoUtc(s.created_at),
   };
@@ -43,11 +47,7 @@ async function mapSession(s, u, { host = false } = {}) {
 const startLocal = (b) => { if (b.startAt) return String(b.startAt).replace("T", " ").slice(0, 19).padEnd(19, ":00").slice(0, 19); const t = label24(b.time) || (/^\d{2}:\d{2}$/.test(b.time || "") ? `${b.time}:00` : null); return ISO.test(b.date || "") && t ? `${b.date} ${t}` : null; };
 
 async function participantsOf(sid) { return q("SELECT u.id, u.name, u.email, t.institution FROM session_participants sp JOIN users u ON u.id = sp.user_id LEFT JOIN trainee_profiles t ON t.user_id = u.id WHERE sp.session_id = ? ORDER BY u.name", [sid]); }
-async function audience(s) { // who gets notified about a session
-  if (s.access === "selected") return q("SELECT user_id AS id FROM session_participants WHERE session_id = ?", [s.id]);
-  if (s.access === "trainees") return q("SELECT id FROM users WHERE role = 'trainee' AND status = 'approved'");
-  return [];
-}
+const audience = (s) => sessionAudience(s);
 const fmt = (s) => `${s.start_at.slice(0, 10)} at ${sqlTime12(s.start_at.slice(11))}`;
 const mine = async (req) => { const s = await one(`${BASE} WHERE s.id = ? AND s.deleted_at IS NULL`, [req.params.id]); if (!s || s.host_id !== req.user.id) throw new ApiError(404, "Session not found."); return s; };
 
@@ -57,6 +57,29 @@ r.get("/sessions/public", async (req, res) => {
   const rows = await q(`${BASE} WHERE s.access = 'public' AND s.status IN ('scheduled','live','completed') AND s.deleted_at IS NULL ORDER BY s.start_at`);
   const list = await Promise.all(rows.map((s) => mapSession(s, u)));
   res.json({ live: list.filter((s) => s.status === "live"), upcoming: list.filter((s) => s.status === "scheduled"), past: list.filter((s) => s.status === "completed").reverse() });
+});
+
+r.post("/sessions/:id/livekit-token", livekitTokenLimit, async (req, res) => {
+  const u = await viewer(req);
+  const s = await one(`${BASE} WHERE s.id = ? AND s.deleted_at IS NULL`, [req.params.id]);
+  if (!s) throw new ApiError(404, "Session not found.");
+  if (s.status !== "live") throw new ApiError(409, "The host has not started this session yet.");
+  if (s.m_provider !== "livekit" || !s.m_id || s.m_status === "cancelled") throw new ApiError(409, "This session is not using a LiveKit room.");
+  if (!livekitConfigured()) throw new ApiError(503, "LiveKit is not configured on the server.");
+  const host = isHost(u, s);
+  const invited = host ? false : await invitedTo(s.id, u?.id);
+  if (!allowed(s.access, u, invited, host)) throw new ApiError(403, "You are not allowed to join this session.");
+
+  const identity = uid("lk_");
+  const participantName = u?.name || "Guest";
+  const { serverUrl, token } = await createLiveKitToken({
+    roomName: s.m_provider_meeting_id || s.id,
+    identity,
+    name: participantName,
+    ttlMinutes: Math.min(Number(s.m_duration || 60) + 30, 630),
+    chatEnabled: !!s.chat_enabled,
+  });
+  res.json({ serverUrl, token, participantName, title: s.title, chatEnabled: !!s.chat_enabled });
 });
 
 // ---------------- trainee ----------------
@@ -96,33 +119,38 @@ r.post("/doctor/sessions", doc, async (req, res) => {
   if (!f.title || !f.start_at) throw new ApiError(400, "Title and start date/time are required.");
   const status = b.status === "scheduled" ? "scheduled" : "draft";
   if (status === "scheduled" && f.start_at.slice(0, 10) < todayPK()) throw new ApiError(400, "Pick a start date that is not in the past.");
+  if (status === "scheduled" && !b.createMeeting && !b.meetingUrl) throw new ApiError(400, "Create a Zoom or LiveKit meeting, or provide an HTTPS meeting link before publishing.");
   const ids = Array.isArray(b.participantIds) ? [...new Set(b.participantIds.map(String))] : [];
   if (f.access === "selected" && status === "scheduled" && !ids.length) throw new ApiError(400, "Select at least one participant for a selected-participants session.");
   const id = uid("s_");
   await tx(async (c) => {
-    await q("INSERT INTO sessions (id, title, description, type, host_id, presenter, start_at, duration_min, access, status, chat_enabled, recording_access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [id, f.title, f.description, f.type, req.user.id, f.presenter, f.start_at, f.duration_min, f.access, status, f.chat_enabled, f.recording_access], c);
-    for (const uidd of ids) await q("INSERT IGNORE INTO session_participants (session_id, user_id, invited_by) SELECT ?, id, ? FROM users WHERE id = ? AND role = 'trainee' AND status = 'approved'", [id, req.user.id, uidd], c);
+    await q("INSERT INTO sessions (id, title, description, type, host_id, presenter, start_at, duration_min, access, status, chat_enabled, recording_access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [id, f.title, f.description, f.type, req.user.id, f.presenter, f.start_at, f.duration_min, f.access, "draft", f.chat_enabled, f.recording_access], c);
+    for (const uidd of ids) await q("INSERT IGNORE INTO session_participants (session_id, user_id, invited_by) SELECT ?, id, ? FROM users WHERE id = ? AND role = 'trainee' AND status = 'approved' AND disabled_at IS NULL", [id, req.user.id, uidd], c);
   });
   let meetingError;
-  if (b.createMeeting || b.meetingUrl) { try { await ensureMeeting({ kind: "session", entityId: id, topic: f.title, startAt: f.start_at, durationMin: f.duration_min, agenda: f.description, manualUrl: b.meetingUrl, actorId: req.user.id }); } catch (e) { meetingError = e.message; } }
+  if (b.createMeeting || b.meetingUrl) { try { await ensureMeeting({ kind: "session", entityId: id, topic: f.title, startAt: f.start_at, durationMin: f.duration_min, agenda: f.description, manualUrl: b.meetingUrl, provider: b.meetingProvider || "zoom", actorId: req.user.id }); } catch (e) { meetingError = e.message; } }
+  if (status === "scheduled" && !meetingError) await q("UPDATE sessions SET status = 'scheduled' WHERE id = ?", [id]);
   const s = await one(`${BASE} WHERE s.id = ?`, [id]);
-  if (status === "scheduled") for (const a of await audience(s)) await notify(a.id, `New session: ${s.title} on ${fmt(s)}.`, "/trainee/sessions");
+  if (s.status === "scheduled") for (const a of await audience(s)) await notify(a.id, `New session: ${s.title} on ${fmt(s)}.`, a.link);
   res.status(201).json({ ...(await mapSession(s, req.user, { host: true })), meetingError });
 });
 
-// Edit; changing the time postpones the session and moves the Zoom meeting too.
+// Edit; changing the time postpones the session and updates the linked meeting where supported.
 r.put("/doctor/sessions/:id", doc, async (req, res) => {
   const s = await mine(req);
   if (["completed", "cancelled"].includes(s.status)) throw new ApiError(409, `A ${s.status} session cannot be edited.`);
   const f = bodyFields(req.body || {});
   if (f.access === "selected" || (!f.access && s.access === "selected")) { /* participants managed separately */ }
-  const sets = Object.keys(f).map((k) => `${k} = ?`); if (!sets.length) return res.json(await mapSession(s, req.user, { host: true }));
+  const changedStart = f.start_at && f.start_at !== s.start_at;
+  const sets = Object.keys(f).map((k) => `${k} = ?`);
+  if (changedStart) sets.push("reminder_sent_at = NULL", "start_notified_at = NULL");
+  if (!sets.length) return res.json(await mapSession(s, req.user, { host: true }));
   await q(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`, [...Object.values(f), s.id]);
   const n = await one(`${BASE} WHERE s.id = ?`, [s.id]);
   let warning;
   if ((f.start_at && f.start_at !== s.start_at) || (f.duration_min && f.duration_min !== s.duration_min) || (f.title && f.title !== s.title)) {
     warning = (await rescheduleMeeting("session", s.id, { topic: n.title, startAt: n.start_at, durationMin: n.duration_min })).warning;
-    if (f.start_at && f.start_at !== s.start_at && n.status === "scheduled") for (const a of await audience(n)) await notify(a.id, `Session rescheduled: ${n.title} is now on ${fmt(n)}.`, "/trainee/sessions");
+    if (f.start_at && f.start_at !== s.start_at && n.status === "scheduled") for (const a of await audience(n)) await notify(a.id, `Session rescheduled: ${n.title} is now on ${fmt(n)}.`, a.link);
   }
   res.json({ ...(await mapSession(await one(`${BASE} WHERE s.id = ?`, [s.id]), req.user, { host: true })), warning });
 });
@@ -131,21 +159,22 @@ r.post("/doctor/sessions/:id/publish", doc, async (req, res) => {
   const s = await mine(req); if (s.status !== "draft") throw new ApiError(409, "Only a draft can be published.");
   if (s.start_at.slice(0, 10) < todayPK()) throw new ApiError(400, "The start date is in the past. Edit the session first.");
   if (s.access === "selected" && !s.participant_count) throw new ApiError(400, "Select at least one participant first.");
+  if (!s.m_id) throw new ApiError(409, "Create a Zoom or LiveKit meeting, or add an HTTPS meeting link before publishing.");
   await q("UPDATE sessions SET status = 'scheduled' WHERE id = ?", [s.id]);
-  for (const a of await audience(s)) await notify(a.id, `New session: ${s.title} on ${fmt(s)}.`, "/trainee/sessions");
+  for (const a of await audience({ ...s, status: "scheduled" })) await notify(a.id, `New session: ${s.title} on ${fmt(s)}.`, a.link);
   res.json(await mapSession(await one(`${BASE} WHERE s.id = ?`, [s.id]), req.user, { host: true }));
 });
 r.post("/doctor/sessions/:id/meeting", doc, async (req, res) => {
   const s = await mine(req); if (["completed", "cancelled"].includes(s.status)) throw new ApiError(409, "This session is closed.");
-  try { await ensureMeeting({ kind: "session", entityId: s.id, topic: s.title, startAt: s.start_at, durationMin: s.duration_min, agenda: s.description, manualUrl: req.body?.joinUrl, actorId: req.user.id }); }
+  try { await ensureMeeting({ kind: "session", entityId: s.id, topic: s.title, startAt: s.start_at, durationMin: s.duration_min, agenda: s.description, manualUrl: req.body?.joinUrl, provider: req.body?.provider || "zoom", actorId: req.user.id }); }
   catch (e) { throw new ApiError(e.status || 502, e.message, e.extra); }
   res.json(await mapSession(await one(`${BASE} WHERE s.id = ?`, [s.id]), req.user, { host: true }));
 });
 r.post("/doctor/sessions/:id/start", doc, async (req, res) => {
   const s = await mine(req); if (s.status !== "scheduled") throw new ApiError(409, "Only a scheduled session can be started.");
-  if (!s.m_id) throw new ApiError(409, "Add a Zoom meeting (or a meeting link) before starting.");
+  if (!s.m_id) throw new ApiError(409, "Add a Zoom or LiveKit meeting (or a meeting link) before starting.");
   await q("UPDATE sessions SET status = 'live' WHERE id = ?", [s.id]); await setMeetingStatus("session", s.id, "live");
-  for (const a of await audience(s)) await notify(a.id, `${s.title} is live now. Join from the trainee portal.`, "/trainee/sessions");
+  for (const a of await audience(s)) await notify(a.id, `${s.title} is live now. Join from your sessions page.`, a.link);
   res.json(await mapSession(await one(`${BASE} WHERE s.id = ?`, [s.id]), req.user, { host: true }));
 });
 r.post("/doctor/sessions/:id/end", doc, async (req, res) => {
@@ -157,7 +186,7 @@ r.post("/doctor/sessions/:id/cancel", doc, async (req, res) => {
   const s = await mine(req); if (!["draft", "scheduled"].includes(s.status)) throw new ApiError(409, "Only a draft or scheduled session can be cancelled.");
   const w = await cancelMeeting("session", s.id);
   await q("UPDATE sessions SET status = 'cancelled' WHERE id = ?", [s.id]);
-  if (s.status === "scheduled") for (const a of await audience(s)) await notify(a.id, `Session cancelled: ${s.title} (${fmt(s)}).`, "/trainee/sessions");
+  if (s.status === "scheduled") for (const a of await audience(s)) await notify(a.id, `Session cancelled: ${s.title} (${fmt(s)}).`, a.link);
   res.json({ ...(await mapSession(await one(`${BASE} WHERE s.id = ?`, [s.id]), req.user, { host: true })), warning: w.warning });
 });
 r.delete("/doctor/sessions/:id", doc, async (req, res) => {
@@ -179,7 +208,7 @@ r.put("/doctor/sessions/:id/participants", doc, async (req, res) => {
   const before = new Set((await participantsOf(s.id)).map((p) => p.id));
   await tx(async (c) => {
     await q("DELETE FROM session_participants WHERE session_id = ?", [s.id], c);
-    for (const id of ids) await q("INSERT IGNORE INTO session_participants (session_id, user_id, invited_by) SELECT ?, id, ? FROM users WHERE id = ? AND role = 'trainee' AND status = 'approved'", [s.id, req.user.id, id], c);
+    for (const id of ids) await q("INSERT IGNORE INTO session_participants (session_id, user_id, invited_by) SELECT ?, id, ? FROM users WHERE id = ? AND role = 'trainee' AND status = 'approved' AND disabled_at IS NULL", [s.id, req.user.id, id], c);
   });
   const after = await participantsOf(s.id);
   if (s.status === "scheduled" || s.status === "live") for (const p of after) if (!before.has(p.id)) await notify(p.id, `You were invited to: ${s.title} on ${fmt(s)}.`, "/trainee/sessions");

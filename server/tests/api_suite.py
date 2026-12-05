@@ -127,15 +127,20 @@ st,pub=mk("Public awareness talk","public",createMeeting=True,type="awareness");
 st,trn=mk("Trainee lecture","trainees",createMeeting=True); ok("create trainees-only session",st==201)
 st,sel=mk("Selected: surgical masterclass","selected",createMeeting=True,participantIds=[uid_]); ok("create selected-participants session",st==201 and sel["participantCount"]==1)
 st,_=mk("Selected with nobody","selected"); ok("selected session needs participants",st==400)
+st,needs_link=mk("Trainee manual-link session","trainees",status="draft"); ok("draft session created without a meeting",st==201 and needs_link["status"]=="draft")
+st,_=call("POST",f"/doctor/sessions/{needs_link['id']}/publish",{},D); ok("draft cannot publish without a meeting",st==409)
+st,_=call("POST",f"/doctor/sessions/{needs_link['id']}/meeting",{"joinUrl":"https://zoom.us/j/123456789"},D)
+st,published=call("POST",f"/doctor/sessions/{needs_link['id']}/publish",{},D)
+ok("draft publishes after a meeting link is added",st==200 and published["status"]=="scheduled" and published["hasMeeting"])
 st,drf=call("POST","/doctor/sessions",{"title":"Draft hidden","access":"public","date":(today+datetime.timedelta(days=6)).isoformat(),"time":"05:00 PM"},D); ok("draft session created",drf["status"]=="draft")
 _,pubs=call("GET","/sessions/public"); names=[s["title"] for s in pubs["upcoming"]]
 ok("public list shows only published PUBLIC sessions",names==["Public awareness talk"])
 ok("public viewer gets join link for public session",pubs["upcoming"][0]["joinUrl"].startswith("https://zoom.us/j/"))
 ok("public response never contains host links","SECRETHOST" not in json.dumps(pubs))
 _,t1=call("GET","/trainee/sessions",token=T); n1=[s["title"] for s in t1["upcoming"]]
-ok("trainee A (not invited) sees public + trainees-only, NOT the selected session",set(n1)=={"Public awareness talk","Trainee lecture"})
+ok("trainee A (not invited) sees public + trainees-only, NOT the selected session",set(n1)=={"Public awareness talk","Trainee lecture","Trainee manual-link session"})
 _,t2=call("GET","/trainee/sessions",token=T2); n2=[s["title"] for s in t2["upcoming"]]
-ok("invited trainee B also sees the selected session with invitation flag",set(n2)=={"Public awareness talk","Trainee lecture","Selected: surgical masterclass"} and [s for s in t2["upcoming"] if s["invited"]][0]["title"].startswith("Selected"))
+ok("invited trainee B also sees the selected session with invitation flag",set(n2)=={"Public awareness talk","Trainee lecture","Selected: surgical masterclass","Trainee manual-link session"} and [s for s in t2["upcoming"] if s["invited"]][0]["title"].startswith("Selected"))
 ok("restricted join links/titles not leaked to uninvited trainee","masterclass" not in json.dumps(t1) and sel["id"] not in json.dumps(t1))
 _,ov=call("GET","/trainee/overview",token=T2); ok("trainee overview lists invitation",len(ov["invitations"])==1)
 _,notes=call("GET","/notifications",token=uid_ and T2); ok("invited trainee notified",any("masterclass" in n["text"] for n in notes))
@@ -164,7 +169,7 @@ st,_=call("PUT",f"/doctor/sessions/{sel['id']}/participants",{"userIds":[]},D); 
 _,t2=call("GET","/trainee/sessions",token=T2); ok("revoking a participant removes the selected session from their view","masterclass" not in json.dumps(t2))
 st,_=call("POST",f"/doctor/sessions/{pub['id']}/meeting",{},P); ok("patient cannot manage session meetings",st==403)
 # Zoom failure handling
-st,r=call("POST","/doctor/sessions",{"title":"FAIL please","access":"public","date":newd,"time":"05:00 PM","status":"scheduled","createMeeting":True},D); ok("Zoom API error is reported, session still saved",st==201 and "Zoom" in (r.get("meetingError") or "") and not r["hasMeeting"])
+st,r=call("POST","/doctor/sessions",{"title":"FAIL please","access":"public","date":newd,"time":"05:00 PM","status":"scheduled","createMeeting":True},D); ok("Zoom API error saves an unpublished draft without notifying invitees",st==201 and r["status"]=="draft" and "Zoom" in (r.get("meetingError") or "") and not r["hasMeeting"])
 
 # ---------- misc security ----------
 st,_=call("POST","/centers",{"name":"x","address":"y"}); ok("anonymous cannot create centers",st==401)

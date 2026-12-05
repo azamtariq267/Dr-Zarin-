@@ -10,7 +10,7 @@ process.env.GEMINI_MODEL = "gemini-test";
 process.env.GEMINI_API_BASE = "http://localhost:9998";
 process.env.AI_RETRY_BASE_MS = "5";
 process.env.AI_TIMEOUT_MS = "400";
-const { enhanceText, classify } = await import("../services/ai.js");
+const { chatWithGemini, enhanceText, classify } = await import("../services/ai.js");
 
 let mock;
 before(async () => { mock = spawn("node", ["tests/mock-gemini.mjs"], { stdio: "ignore" }); await wait(500); });
@@ -22,6 +22,7 @@ const fails = async (text, status, code) => {
 };
 
 test("normal text returns a suggestion", async () => assert.equal(await run("our surgeon do many operation"), "Improved: our surgeon do many operation"));
+test("website chat returns a Gemini reply", async () => assert.equal(await chatWithGemini([{ role: "user", content: "Where do I book an appointment?" }]), "Improved: Where do I book an appointment?"));
 test("a temporary 503 is retried and then succeeds", async () => assert.match(await run("hello [[503-once]]"), /^Improved:/));
 test("a permanent 503 gives up after bounded retries", () => fails("hello [[503]]", 503, "AI_TEMPORARILY_UNAVAILABLE"));
 test("quota (429) is reported and not retried", () => fails("hello [[429]]", 429, "AI_QUOTA_REACHED"));

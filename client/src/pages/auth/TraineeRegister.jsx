@@ -28,7 +28,7 @@ export default function TraineeRegister() {
     if (f.confirm !== f.password) e.confirm = "Passwords do not match";
     setErrors(e); if (Object.keys(e).length) return;
     setBusy(true);
-    try { const r = await api("/auth/register/trainee", { method: "POST", body: f }); setOtp({ userId: r.userId, sentTo: r.sentTo }); } catch (err) { setServerErr(err.message); } finally { setBusy(false); }
+    try { const r = await api("/auth/register/trainee", { method: "POST", body: f }); setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo }); } catch (err) { setServerErr(err.message); } finally { setBusy(false); }
   };
   if (otp) return <AuthShell><OtpStep {...otp} onVerified={() => navigate("/trainee-pending")} onBack={() => setOtp(null)} /></AuthShell>;
   return (

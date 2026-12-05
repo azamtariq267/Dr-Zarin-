@@ -9,6 +9,7 @@ import rateLimit from "express-rate-limit";
 import { q, one, tx } from "./db.js";
 import { ApiError, notify, sha, uid, isoUtc } from "./util.js";
 import { sendEmail, sendWhatsApp } from "./notify.js";
+import { firebasePhoneAuthEnabled, verifyFirebasePhoneToken } from "./services/firebase.js";
 import { buildUser, getUser, publicUser } from "./services/users.js";
 
 const SECRET = process.env.JWT_SECRET || "dev-only-secret-change-me";
@@ -59,7 +60,8 @@ async function issueOtp(user) {
   const code = String(crypto.randomInt(100000, 1000000));
   await q("INSERT INTO otps (user_id, hash, expires, attempts, sent_at) VALUES (?, ?, ?, 0, ?) ON DUPLICATE KEY UPDATE hash = VALUES(hash), expires = VALUES(expires), attempts = 0, sent_at = VALUES(sent_at)", [user.id, sha(code), Date.now() + 10 * 60000, Date.now()]);
   const msg = `Your ZarinCare verification code is ${code}. It expires in 10 minutes. Do not share it with anyone.`;
-  const [email, whatsapp] = await Promise.all([sendEmail(user.email, "Your ZarinCare verification code", msg), sendWhatsApp(user.phone, msg)]);
+  const email = await sendEmail(user.email, "Your ZarinCare email verification code", msg);
+  const whatsapp = firebasePhoneAuthEnabled() ? "firebase" : await sendWhatsApp(user.phone, msg);
   return { email, whatsapp };
 }
 const mask = (e) => e.replace(/^(.).*(@.*)$/, "$1***$2");
@@ -85,7 +87,7 @@ r.use(["/auth/login", "/auth/otp", "/auth/forgot", "/auth/reset", "/auth/registe
 r.post("/auth/register/patient", async (req, res) => {
   const b = await validateBase(req.body || {}); const id = uid("u_");
   await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status) VALUES (?, 'patient', ?, ?, ?, ?, 0, 'approved')", [id, b.name, b.email, b.phone, b.hash], c); await q("INSERT INTO patient_profiles (user_id) VALUES (?)", [id], c); });
-  const u = await getUser(id); res.status(201).json({ userId: id, sent: await issueOtp(u), sentTo: sentTo(u) });
+  const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
 });
 
 // Trainees register openly but must be approved by the doctor before they can sign in.
@@ -94,7 +96,7 @@ r.post("/auth/register/trainee", async (req, res) => {
   const institution = String(req.body.institution || "").trim().slice(0, 190), level = String(req.body.trainingLevel || "").trim().slice(0, 80);
   if (institution.length < 2) throw new ApiError(400, "Enter your institution or hospital.");
   await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status) VALUES (?, 'trainee', ?, ?, ?, ?, 0, 'pending')", [id, b.name, b.email, b.phone, b.hash], c); await q("INSERT INTO trainee_profiles (user_id, institution, training_level) VALUES (?, ?, ?)", [id, institution, level], c); });
-  const u = await getUser(id); res.status(201).json({ userId: id, sent: await issueOtp(u), sentTo: sentTo(u) });
+  const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
 });
 
 r.post("/auth/register/doctor", async (req, res) => {
@@ -113,7 +115,7 @@ r.post("/auth/register/doctor", async (req, res) => {
       await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status, pmdc, specialization, hospital, kyc) VALUES (?, 'doctor', ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)", [id, base.name, base.email, base.phone, base.hash, pmdc, String(b.specialization).trim(), hospital, JSON.stringify(kyc)], c);
       await q("INSERT INTO doctor_profiles (user_id, fee, workplace, settings) VALUES (?, 3000, ?, ?)", [id, hospital, "{}"], c);
     });
-    const u = await getUser(id); res.status(201).json({ userId: id, sent: await issueOtp(u), sentTo: sentTo(u) });
+    const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
   } catch (e) { files.forEach((f) => fs.rmSync(path.join(KYC_DIR, f), { force: true })); throw e; }
 });
 
@@ -123,10 +125,14 @@ r.post("/auth/otp/verify", async (req, res) => {
   if (!u || !row) return res.status(400).json({ message: "No active code. Please request a new one." });
   if (Number(row.expires) < Date.now() || row.attempts >= 5) { await q("DELETE FROM otps WHERE user_id = ?", [userId]); return res.status(400).json({ message: "Code expired or too many attempts. Request a new one." }); }
   if (sha(code) !== row.hash) { await q("UPDATE otps SET attempts = attempts + 1 WHERE user_id = ?", [userId]); return res.status(400).json({ message: "Incorrect code." }); }
+  if (firebasePhoneAuthEnabled()) {
+    const verifiedPhone = await verifyFirebasePhoneToken(req.body?.firebaseIdToken);
+    if (verifiedPhone !== u.phone) throw new ApiError(400, "The verified phone number does not match this account.");
+  }
   await q("UPDATE users SET verified = 1 WHERE id = ?", [userId]); await q("DELETE FROM otps WHERE user_id = ?", [userId]);
   if (u.role === "doctor" && u.status !== "approved") return res.json({ pending: true, message: "Verified. Your account is awaiting PMDC approval." });
   if (u.role === "trainee" && u.status !== "approved") {
-    for (const d of await q("SELECT id FROM users WHERE role = 'doctor' AND status = 'approved'")) await notify(d.id, `New trainee registration from ${u.name} is waiting for approval.`, "/doctor/trainees");
+    for (const d of await q("SELECT id FROM users WHERE role = 'doctor' AND status = 'approved' AND disabled_at IS NULL")) await notify(d.id, `New trainee registration from ${u.name} is waiting for approval.`, "/doctor/trainees");
     return res.json({ pending: true, message: "Verified. Your trainee account is awaiting approval by the doctor." });
   }
   res.json({ token: sign(u), user: publicUser(await getUser(userId)) });
@@ -136,16 +142,18 @@ r.post("/auth/otp/resend", async (req, res) => {
   const u = await getUser(req.body?.userId); if (!u) return res.status(400).json({ message: "Unknown account." });
   const o = await one("SELECT sent_at FROM otps WHERE user_id = ?", [u.id]);
   if (o && Date.now() - Number(o.sent_at) < 30000) return res.status(429).json({ message: "Please wait 30 seconds before requesting another code." });
-  res.json({ sent: await issueOtp(u) });
+  res.json({ sent: await issueOtp(u), sentTo: sentTo(u), phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development" });
 });
 
 r.post("/auth/login", async (req, res) => {
   const { identifier = "", password = "", role = "patient" } = req.body || {};
   if (!["patient", "trainee", "doctor", "admin"].includes(role)) return res.status(400).json({ message: "Unknown account type." });
   const id = String(identifier).trim().toLowerCase(), phone = normPhone(id);
-  const u = await buildUser(await one("SELECT * FROM users WHERE role = ? AND (email = ? OR (? IS NOT NULL AND phone = ?))", [role, id, phone, phone]));
+  const row = await one("SELECT * FROM users WHERE role = ? AND (email = ? OR (? IS NOT NULL AND phone = ?))", [role, id, phone, phone]);
+  if (row?.disabled_at) return res.status(401).json({ message: "Incorrect email/phone or password." });
+  const u = await buildUser(row);
   if (!u || !bcrypt.compareSync(password, u._hash)) return res.status(401).json({ message: "Incorrect email/phone or password." });
-  if (!u.verified) { await issueOtp(u); return res.status(403).json({ code: "UNVERIFIED", userId: u.id, message: "Please verify your account. A new code was sent." }); }
+  if (!u.verified) { await issueOtp(u); return res.status(403).json({ code: "UNVERIFIED", userId: u.id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sentTo: sentTo(u), message: "Please verify your account. A new code was sent." }); }
   if (["doctor", "trainee", "admin"].includes(role) && u.status !== "approved") return res.status(403).json({ code: "PENDING", message: u.status === "rejected" ? "Your registration was rejected. Contact the administrator." : role === "doctor" ? "Your account is awaiting PMDC verification and approval." : "Your trainee account is awaiting approval by the doctor." });
   res.json({ token: sign(u), user: publicUser(u) });
 });
@@ -180,7 +188,7 @@ r.post("/me/password", requireAuth(), async (req, res) => {
 });
 
 // ---- Admin: manual PMDC approval (x-admin-key) ----
-r.get("/admin/doctors", requireAdmin, async (req, res) => res.json(await Promise.all((await q("SELECT * FROM users WHERE role = 'doctor'")).map(async (row) => { const u = await buildUser(row); return { ...publicUser(u), kyc: u._kyc }; }))));
+r.get("/admin/doctors", requireAdmin, async (req, res) => res.json(await Promise.all((await q("SELECT * FROM users WHERE role = 'doctor' AND disabled_at IS NULL")).map(async (row) => { const u = await buildUser(row); return { ...publicUser(u), kyc: u._kyc }; }))));
 r.post("/admin/doctors/:id/:action", requireAdmin, async (req, res) => {
   const u = await getUser(req.params.id);
   if (!u || u.role !== "doctor" || !["approve", "reject"].includes(req.params.action)) return res.status(404).json({ message: "Not found." });

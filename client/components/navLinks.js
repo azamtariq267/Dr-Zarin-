@@ -7,5 +7,6 @@ export const NAV_LINKS = [
   { name: "Gallery", to: "/gallery" },
   { name: "Testimonials", to: "/testimonials" },
   { name: "Live Sessions", to: "/live" },
+  { name: "AI Assistant", to: "/chat" },
   { name: "Contact", to: "/contact" },
 ];

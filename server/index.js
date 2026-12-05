@@ -16,8 +16,19 @@ import siteRouter from "./routes/site.js";
 import aiRouter from "./routes/ai.js";
 import adminRouter from "./routes/admin.js";
 import { zoomConfigured } from "./services/meetings.js";
+import { livekitConfigured } from "./services/livekit.js";
+import { notifySessionMilestones } from "./services/session-notifications.js";
 
 const app = express();
+if (process.env.NODE_ENV === "production") {
+  const missing = [];
+  if (!process.env.FIREBASE_PROJECT_ID) missing.push("FIREBASE_PROJECT_ID");
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) missing.push("SMTP_USER and SMTP_PASS");
+  if (missing.length) {
+    console.error(`Production verification requires: ${missing.join(", ")}.`);
+    process.exit(1);
+  }
+}
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 // CLIENT_URL may list several origins separated by commas (e.g. your dev URL and your deployed site).
 app.use(cors({ origin: (process.env.CLIENT_URL || "http://localhost:5173").split(",").map((o) => o.trim()) }));
@@ -36,10 +47,18 @@ app.use((err, req, res, _next) => {
 
 const PORT = process.env.PORT || 5000;
 try {
+  if (process.env.NODE_ENV === "production" && process.env.SEED_DEMO === "true") {
+    throw new Error("Demo accounts cannot be seeded in production.");
+  }
   await applySchema();
   await seedCenters();
-  if (process.env.SEED_DEMO !== "false" && (await seedDemo())) console.log("Seeded demo accounts: doctor@zarincare.pk / Doctor@123, patient@zarincare.pk / Patient@123, trainee@zarincare.pk / Trainee@123, admin@zarincare.pk / Admin@12345");
-  app.listen(PORT, () => console.log(`ZarinCare API running on http://localhost:${PORT} (MySQL: ${process.env.DB_NAME || "zarincare"}, Zoom: ${zoomConfigured() ? "connected" : "not configured - manual links"})`));
+  if (process.env.SEED_DEMO === "true") {
+    if (await seedDemo()) console.log("Seeded local demo accounts. Do not use demo credentials in production.");
+  }
+  const runSessionNotifications = () => notifySessionMilestones().catch((e) => console.error("Session reminder delivery failed:", e));
+  runSessionNotifications();
+  setInterval(runSessionNotifications, 30_000).unref();
+  app.listen(PORT, () => console.log(`ZarinCare API running on http://localhost:${PORT} (MySQL: ${process.env.DB_NAME || "zarincare"}, Zoom: ${zoomConfigured() ? "connected" : "not configured"}, LiveKit: ${livekitConfigured() ? "connected" : "not configured"})`));
 } catch (e) {
   console.error("Could not start:", e.code === "ECONNREFUSED" ? "MySQL is not reachable. Start MySQL and check DB_HOST/DB_PORT in server/.env." : e.message);
   await pool.end().catch(() => {});

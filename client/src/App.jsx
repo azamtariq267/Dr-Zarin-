@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Building2, Globe, ImageIcon, CalendarDays, CreditCard, FileText, FlaskConical, GraduationCap, LayoutDashboard, Bell, Pill, Radio, Settings as Cog, MessageSquare, Clock, User, Users, UserCheck } from "lucide-react";
 import Navbar from "../components/Navbar";
@@ -45,6 +45,9 @@ import TraineeRegister, { TraineePending } from "./pages/auth/TraineeRegister";
 import TOverview from "./pages/trainee/Overview";
 import TSessions from "./pages/trainee/Sessions";
 import TProfile from "./pages/trainee/Profile";
+
+const Chat = lazy(() => import("./pages/public/Chat"));
+const LiveSession = lazy(() => import("./pages/public/LiveSession"));
 
 const PATIENT_LINKS = [
   { to: "/patient", label: "Overview", icon: LayoutDashboard, end: true }, { to: "/patient/appointments", label: "Appointments", icon: CalendarDays },
@@ -94,7 +97,7 @@ function ScrollManager() {
 
 export default function App() {
   const { pathname } = useLocation();
-  const bare = BARE.includes(pathname) || pathname.startsWith("/patient") || pathname.startsWith("/doctor") || pathname.startsWith("/trainee") || pathname === "/admin" || pathname.startsWith("/admin/");
+  const bare = BARE.includes(pathname) || pathname.startsWith("/patient") || pathname.startsWith("/doctor") || pathname.startsWith("/trainee") || pathname.startsWith("/live-session/") || pathname === "/admin" || pathname.startsWith("/admin/");
   return (
     <div className="min-h-screen bg-white text-slate-800 transition-colors dark:bg-gray-950 dark:text-white">
       <ScrollManager />
@@ -109,6 +112,8 @@ export default function App() {
           <Route index element={<AOverview />} /><Route path="website" element={<WebsiteContent />} /><Route path="media" element={<MediaLibrary />} /><Route path="trainees" element={<DTrainees />} /><Route path="approvals" element={<AdminApprovals />} /><Route path="notifications" element={<Notifications />} /><Route path="profile" element={<AccountProfile />} />
         </Route>
         <Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/gallery" element={<Gallery />} />
+        <Route path="/chat" element={<Suspense fallback={<Spinner />}><Chat /></Suspense>} />
+        <Route path="/live-session/:id" element={<Suspense fallback={<Spinner />}><LiveSession /></Suspense>} />
         <Route path="/testimonials" element={<Testimonials />} /><Route path="/availability" element={<Availability />} /><Route path="/contact" element={<Contact />} /><Route path="/live" element={<Live />} />
 
         <Route path="/patient" element={<Guard role="patient"><PortalLayout role="patient" links={PATIENT_LINKS} bottom={PATIENT_BOTTOM} /></Guard>}>
