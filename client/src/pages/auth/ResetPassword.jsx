@@ -6,7 +6,9 @@ import { Alert, Field, btnPrimary } from "../../components/ui";
 import { api } from "../../lib/api";
 
 export default function ResetPassword() {
-  const token = useSearchParams()[0].get("token") || "";
+  const [params] = useSearchParams();
+  const token = params.get("token") || "";
+  const firebaseReset = params.get("firebase") === "1";
   const [pw, setPw] = useState(""); const [pw2, setPw2] = useState("");
   const [err, setErr] = useState(""); const [done, setDone] = useState(false); const [busy, setBusy] = useState(false);
   const submit = async (e) => {
@@ -19,7 +21,9 @@ export default function ResetPassword() {
   return (
     <AuthShell>
       <h2 className="text-xl font-semibold sm:text-2xl">Set a new password</h2>
-      {done ? (
+      {firebaseReset ? (
+        <div className="mt-5 space-y-4"><Alert tone="green">Use the Firebase reset page opened from your email to set your new password. You can return here to sign in.</Alert><Link to="/login" className={`${btnPrimary} w-full`}>Go to login</Link></div>
+      ) : done ? (
         <div className="mt-5 space-y-4"><Alert tone="green">Password updated successfully.</Alert><Link to="/login" className={`${btnPrimary} w-full`}>Go to login</Link></div>
       ) : !token ? (
         <div className="mt-5"><Alert>This reset link is missing its token. Request a new one.</Alert><p className="mt-4 text-sm"><Link to="/forgot-password" className="font-medium text-purple-600">Forgot password</Link></p></div>

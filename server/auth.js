@@ -9,7 +9,7 @@ import rateLimit from "express-rate-limit";
 import { q, one, tx } from "./db.js";
 import { ApiError, notify, sha, uid, isoUtc } from "./util.js";
 import { sendEmail, sendWhatsApp } from "./notify.js";
-import { firebasePhoneAuthEnabled, verifyFirebasePhoneToken } from "./services/firebase.js";
+import { firebasePhoneAuthEnabled, verifyFirebaseIdToken, verifyFirebasePhoneToken, setFirebasePassword } from "./services/firebase.js";
 import { buildUser, getUser, publicUser } from "./services/users.js";
 
 const SECRET = process.env.JWT_SECRET || "dev-only-secret-change-me";
@@ -69,54 +69,92 @@ const sentTo = (u) => ({ email: mask(u.email), phone: u.phone.slice(0, 5) + "***
 export const PW_MSG = "Password needs 8+ characters with an uppercase letter, a lowercase letter, a number and a special character.";
 const strongPw = (p) => !!p && p.length >= 8 && /[A-Z]/.test(p) && /[a-z]/.test(p) && /\d/.test(p) && /[^A-Za-z0-9]/.test(p);
 
-async function validateBase(b) {
+async function validateBase(b, firebaseIdentity = null) {
   const name = String(b.name || "").trim(), email = String(b.email || "").trim().toLowerCase(), phone = normPhone(b.phone);
   if (name.length < 3) throw new ApiError(400, "Enter your full name.");
   if (!EMAIL_RE.test(email)) throw new ApiError(400, "Enter a valid email address.");
   if (!phone) throw new ApiError(400, "Enter a valid Pakistani mobile number (e.g. 0300 1234567).");
-  if (!strongPw(b.password)) throw new ApiError(400, PW_MSG);
+  if (!firebaseIdentity && !strongPw(b.password)) throw new ApiError(400, PW_MSG);
   if (await one("SELECT 1 FROM users WHERE email = ?", [email])) throw new ApiError(400, "This email is already registered.");
   if (await one("SELECT 1 FROM users WHERE phone = ?", [phone])) throw new ApiError(400, "This phone number is already registered.");
-  return { name, email, phone, hash: bcrypt.hashSync(b.password, 10) };
+  return { name, email, phone, hash: firebaseIdentity ? null : bcrypt.hashSync(b.password, 10), firebaseUid: firebaseIdentity?.uid || null };
+}
+async function registrationFirebaseIdentity(body) {
+  if (!firebasePhoneAuthEnabled()) return null;
+  const claims = await verifyFirebaseIdToken(body?.firebaseIdToken);
+  const email = String(body?.email || "").trim().toLowerCase();
+  if (!claims.uid || claims.email?.toLowerCase() !== email || claims.firebase?.sign_in_provider !== "password") {
+    throw new ApiError(400, "The Firebase account must use the registration email and password.");
+  }
+  return claims;
+}
+async function retryFirebaseRegistration(identity, role) {
+  if (!identity) return null;
+  const row = await one("SELECT id, role, verified FROM users WHERE firebase_uid = ?", [identity.uid]);
+  if (!row) return null;
+  if (row.role !== role || row.verified) throw new ApiError(409, "This Firebase account is already registered.");
+  const user = await getUser(row.id);
+  return {
+    userId: user.id,
+    phone: user.phone,
+    phoneProvider: "firebase",
+    sent: await issueOtp(user),
+    sentTo: sentTo(user),
+  };
 }
 const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(process.env.RATE_LIMIT_MAX || 40), standardHeaders: true, legacyHeaders: false, message: { message: "Too many attempts. Please wait a few minutes and try again." } });
 
 const r = Router();
-r.use(["/auth/login", "/auth/otp", "/auth/forgot", "/auth/reset", "/auth/register"], limiter);
+r.use(["/auth/login", "/auth/otp", "/auth/forgot", "/auth/reset", "/auth/register", "/auth/firebase"], limiter);
 
 r.post("/auth/register/patient", async (req, res) => {
-  const b = await validateBase(req.body || {}); const id = uid("u_");
-  await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status) VALUES (?, 'patient', ?, ?, ?, ?, 0, 'approved')", [id, b.name, b.email, b.phone, b.hash], c); await q("INSERT INTO patient_profiles (user_id) VALUES (?)", [id], c); });
+  const identity = await registrationFirebaseIdentity(req.body);
+  const retry = await retryFirebaseRegistration(identity, "patient");
+  if (retry) return res.status(201).json(retry);
+  const b = await validateBase(req.body || {}, identity); const id = uid("u_");
+  await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, firebase_uid, verified, status) VALUES (?, 'patient', ?, ?, ?, ?, ?, 0, 'approved')", [id, b.name, b.email, b.phone, b.hash, b.firebaseUid], c); await q("INSERT INTO patient_profiles (user_id) VALUES (?)", [id], c); });
   const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
 });
 
 // Trainees register openly but must be approved by the doctor before they can sign in.
 r.post("/auth/register/trainee", async (req, res) => {
-  const b = await validateBase(req.body || {}); const id = uid("u_");
+  const identity = await registrationFirebaseIdentity(req.body);
+  const retry = await retryFirebaseRegistration(identity, "trainee");
+  if (retry) return res.status(201).json(retry);
+  const b = await validateBase(req.body || {}, identity); const id = uid("u_");
   const institution = String(req.body.institution || "").trim().slice(0, 190), level = String(req.body.trainingLevel || "").trim().slice(0, 80);
   if (institution.length < 2) throw new ApiError(400, "Enter your institution or hospital.");
-  await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status) VALUES (?, 'trainee', ?, ?, ?, ?, 0, 'pending')", [id, b.name, b.email, b.phone, b.hash], c); await q("INSERT INTO trainee_profiles (user_id, institution, training_level) VALUES (?, ?, ?)", [id, institution, level], c); });
+  await tx(async (c) => { await q("INSERT INTO users (id, role, name, email, phone, password_hash, firebase_uid, verified, status) VALUES (?, 'trainee', ?, ?, ?, ?, ?, 0, 'pending')", [id, b.name, b.email, b.phone, b.hash, b.firebaseUid], c); await q("INSERT INTO trainee_profiles (user_id, institution, training_level) VALUES (?, ?, ?)", [id, institution, level], c); });
   const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
 });
 
 r.post("/auth/register/doctor", async (req, res) => {
   const files = [];
+  let firebaseUid = null;
   try {
     const b = req.body || {};
+    const identity = await registrationFirebaseIdentity(b);
+    firebaseUid = identity?.uid || null;
+    const retry = await retryFirebaseRegistration(identity, "doctor");
+    if (retry) return res.status(201).json(retry);
     const pmdc = String(b.pmdc || "").trim().toUpperCase().replace(/\s/g, "");
     if (!PMDC_RE.test(pmdc)) throw new ApiError(400, "PMDC number is required, format like 12345-P.");
     if (await one("SELECT 1 FROM users WHERE pmdc = ?", [pmdc])) throw new ApiError(400, "This PMDC number is already registered.");
     if (!String(b.specialization || "").trim()) throw new ApiError(400, "Specialization is required.");
-    const base = await validateBase(b); const id = uid("u_");
+    const base = await validateBase(b, identity); const id = uid("u_");
     const kyc = { cnicFront: saveImage(b.cnicFront, "CNIC front"), cnicBack: saveImage(b.cnicBack, "CNIC back"), selfie: saveImage(b.selfie, "Live photo") };
     Object.values(kyc).forEach((f) => files.push(f));
     const hospital = String(b.hospital || "").trim();
     await tx(async (c) => {
-      await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status, pmdc, specialization, hospital, kyc) VALUES (?, 'doctor', ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)", [id, base.name, base.email, base.phone, base.hash, pmdc, String(b.specialization).trim(), hospital, JSON.stringify(kyc)], c);
+      await q("INSERT INTO users (id, role, name, email, phone, password_hash, firebase_uid, verified, status, pmdc, specialization, hospital, kyc) VALUES (?, 'doctor', ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)", [id, base.name, base.email, base.phone, base.hash, base.firebaseUid, pmdc, String(b.specialization).trim(), hospital, JSON.stringify(kyc)], c);
       await q("INSERT INTO doctor_profiles (user_id, fee, workplace, settings) VALUES (?, 3000, ?, ?)", [id, hospital, "{}"], c);
     });
     const u = await getUser(id); res.status(201).json({ userId: id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sent: await issueOtp(u), sentTo: sentTo(u) });
-  } catch (e) { files.forEach((f) => fs.rmSync(path.join(KYC_DIR, f), { force: true })); throw e; }
+  } catch (e) {
+    const committed = firebaseUid ? await one("SELECT 1 FROM users WHERE firebase_uid = ?", [firebaseUid]) : null;
+    if (!committed) files.forEach((f) => fs.rmSync(path.join(KYC_DIR, f), { force: true }));
+    throw e;
+  }
 });
 
 r.post("/auth/otp/verify", async (req, res) => {
@@ -151,10 +189,76 @@ r.post("/auth/login", async (req, res) => {
   const id = String(identifier).trim().toLowerCase(), phone = normPhone(id);
   const row = await one("SELECT * FROM users WHERE role = ? AND (email = ? OR (? IS NOT NULL AND phone = ?))", [role, id, phone, phone]);
   if (row?.disabled_at) return res.status(401).json({ message: "Incorrect email/phone or password." });
+  if (firebasePhoneAuthEnabled() && row?.firebase_uid) throw new ApiError(403, "Use your Firebase email and password to sign in.", { code: "FIREBASE_LOGIN_REQUIRED" });
   const u = await buildUser(row);
-  if (!u || !bcrypt.compareSync(password, u._hash)) return res.status(401).json({ message: "Incorrect email/phone or password." });
+  if (!u || !u._hash || !bcrypt.compareSync(password, u._hash)) return res.status(401).json({ message: "Incorrect email/phone or password." });
+  if (firebasePhoneAuthEnabled() && !u.firebaseUid) {
+    const legacyLinkToken = jwt.sign({ id: u.id, purpose: "firebase-link" }, SECRET, { expiresIn: "5m" });
+    if (!u.verified) {
+      await issueOtp(u);
+      return res.status(403).json({ code: "UNVERIFIED", userId: u.id, phone: u.phone, phoneProvider: "firebase", sentTo: sentTo(u), legacyLinkToken, legacyEmail: u.email, message: "Please verify your account. A new code was sent." });
+    }
+    if (["doctor", "trainee", "admin"].includes(role) && u.status !== "approved") {
+      return res.status(403).json({ code: "PENDING", legacyLinkToken, legacyEmail: u.email, message: u.status === "rejected" ? "Your registration was rejected. Contact the administrator." : role === "doctor" ? "Your account is awaiting PMDC verification and approval." : "Your trainee account is awaiting approval by the doctor." });
+    }
+    return res.json({ legacyLinkToken, legacyEmail: u.email });
+  }
   if (!u.verified) { await issueOtp(u); return res.status(403).json({ code: "UNVERIFIED", userId: u.id, phone: u.phone, phoneProvider: firebasePhoneAuthEnabled() ? "firebase" : "development", sentTo: sentTo(u), message: "Please verify your account. A new code was sent." }); }
   if (["doctor", "trainee", "admin"].includes(role) && u.status !== "approved") return res.status(403).json({ code: "PENDING", message: u.status === "rejected" ? "Your registration was rejected. Contact the administrator." : role === "doctor" ? "Your account is awaiting PMDC verification and approval." : "Your trainee account is awaiting approval by the doctor." });
+  res.json({ token: sign(u), user: publicUser(u) });
+});
+
+r.post("/auth/firebase/login", async (req, res) => {
+  const claims = await verifyFirebaseIdToken(req.body?.firebaseIdToken);
+  if (claims.firebase?.sign_in_provider !== "password") throw new ApiError(401, "Sign in with your Firebase email and password.");
+  const role = req.body?.role || "patient";
+  if (!["patient", "trainee", "doctor", "admin"].includes(role)) throw new ApiError(400, "Unknown account type.");
+  const row = await one("SELECT * FROM users WHERE firebase_uid = ? AND role = ?", [claims.uid, role]);
+  if (!row) {
+    const email = String(claims.email || "").toLowerCase();
+    const legacyAccount = email ? await one("SELECT id FROM users WHERE email = ? AND role = ?", [email, role]) : null;
+    if (legacyAccount) throw new ApiError(403, "This account needs a one-time migration. Sign in with your previous password first.", { code: "FIREBASE_NOT_LINKED" });
+    throw new ApiError(401, "Incorrect email or password.");
+  }
+  if (row.disabled_at || String(claims.email || "").toLowerCase() !== row.email.toLowerCase()) {
+    throw new ApiError(401, "Incorrect email or password.");
+  }
+  const u = await buildUser(row);
+  if (!u.verified) {
+    await issueOtp(u);
+    throw new ApiError(403, "Please verify your account. A new code was sent.", { code: "UNVERIFIED", userId: u.id, phone: u.phone, phoneProvider: "firebase", sentTo: sentTo(u) });
+  }
+  if (["doctor", "trainee", "admin"].includes(role) && u.status !== "approved") {
+    throw new ApiError(403, u.status === "rejected" ? "Your registration was rejected. Contact the administrator." : role === "doctor" ? "Your account is awaiting PMDC verification and approval." : "Your trainee account is awaiting approval by the doctor.", { code: "PENDING" });
+  }
+  res.json({ token: sign(u), user: publicUser(u) });
+});
+
+r.post("/auth/firebase/link", async (req, res) => {
+  let migration;
+  try { migration = jwt.verify(String(req.body?.legacyLinkToken || ""), SECRET); }
+  catch { throw new ApiError(401, "Your one-time migration session expired. Sign in with your previous password again."); }
+  if (migration.purpose !== "firebase-link" || typeof migration.id !== "string") {
+    throw new ApiError(401, "Your one-time migration session is invalid.");
+  }
+  const claims = await verifyFirebaseIdToken(req.body?.firebaseIdToken);
+  if (!claims.uid || claims.firebase?.sign_in_provider !== "password") {
+    throw new ApiError(400, "Sign in with your Firebase email and password to continue.");
+  }
+  const row = await one("SELECT * FROM users WHERE id = ? AND disabled_at IS NULL", [migration.id]);
+  if (!row || row.firebase_uid || !row.password_hash || String(claims.email || "").toLowerCase() !== row.email.toLowerCase()) {
+    throw new ApiError(403, "This Firebase account cannot be linked to the requested account.");
+  }
+  const result = await q("UPDATE users SET firebase_uid = ?, password_hash = NULL WHERE id = ? AND firebase_uid IS NULL", [claims.uid, row.id]);
+  if (!result.affectedRows) throw new ApiError(409, "This account was linked in another session. Sign in again.");
+  const u = await getUser(row.id);
+  if (!u) throw new ApiError(404, "Account not found.");
+  if (!u.verified) {
+    return res.json({ userId: u.id, phone: u.phone, phoneProvider: "firebase", sentTo: sentTo(u) });
+  }
+  if (["doctor", "trainee", "admin"].includes(u.role) && u.status !== "approved") {
+    return res.json({ pending: true, role: u.role });
+  }
   res.json({ token: sign(u), user: publicUser(u) });
 });
 
@@ -175,16 +279,28 @@ r.post("/auth/reset", async (req, res) => {
   if (!strongPw(password)) return res.status(400).json({ message: PW_MSG });
   const t = await one("SELECT * FROM resets WHERE hash = ?", [sha(token)]);
   if (!t || Number(t.expires) < Date.now()) return res.status(400).json({ message: "This reset link is invalid or has expired." });
-  await q("UPDATE users SET password_hash = ? WHERE id = ?", [bcrypt.hashSync(password, 10), t.user_id]); await q("DELETE FROM resets WHERE user_id = ?", [t.user_id]);
+  const user = await one("SELECT firebase_uid FROM users WHERE id = ?", [t.user_id]);
+  if (user?.firebase_uid) await setFirebasePassword(user.firebase_uid, password);
+  else await q("UPDATE users SET password_hash = ? WHERE id = ?", [bcrypt.hashSync(password, 10), t.user_id]);
+  await q("DELETE FROM resets WHERE user_id = ?", [t.user_id]);
+  const linkedUser = user?.firebase_uid ? await getUser(t.user_id) : null;
+  if (linkedUser) await sendEmail(linkedUser.email, "ZarinCare password changed", "Your account password was changed. If you did not make this change, contact the site administrator.");
   res.json({ message: "Password updated. You can sign in now." });
 });
 
 r.get("/me", requireAuth(), (req, res) => res.json(publicUser(req.user)));
 r.post("/me/password", requireAuth(), async (req, res) => {
   const { current = "", next = "" } = req.body || {};
+  if (!req.user._hash) throw new ApiError(400, "Change this password through Firebase.");
   if (!bcrypt.compareSync(current, req.user._hash)) return res.status(400).json({ message: "Current password is incorrect." });
   if (!strongPw(next)) return res.status(400).json({ message: PW_MSG });
-  await q("UPDATE users SET password_hash = ? WHERE id = ?", [bcrypt.hashSync(next, 10), req.user.id]); res.json({ ok: true });
+  if (req.user.firebase_uid) {
+    await setFirebasePassword(req.user.firebase_uid, next);
+    await sendEmail(req.user.email, "ZarinCare password changed", "Your account password was changed. If you did not make this change, contact the site administrator.");
+  } else {
+    await q("UPDATE users SET password_hash = ? WHERE id = ?", [bcrypt.hashSync(next, 10), req.user.id]);
+  }
+  res.json({ ok: true });
 });
 
 // ---- Admin: manual PMDC approval (x-admin-key) ----

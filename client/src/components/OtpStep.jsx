@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { firebaseConfigured, getFirebaseAuth } from "../lib/firebase";
 import { Alert, btnPrimary, inputCls } from "./ui";
 
-export default function OtpStep({ userId, phone, phoneProvider, sentTo, onVerified, onBack }) {
+export default function OtpStep({ userId, phone, phoneProvider, sentTo, firebaseCredentials, onVerified, onBack }) {
   const [emailCode, setEmailCode] = useState("");
   const [smsCode, setSmsCode] = useState("");
   const [firebaseIdToken, setFirebaseIdToken] = useState("");
@@ -70,6 +70,18 @@ export default function OtpStep({ userId, phone, phoneProvider, sentTo, onVerifi
     setErr("");
     setBusy(true);
     let activeFirebaseSignIn = false;
+    const restoreFirebaseAccount = async () => {
+      if (!activeFirebaseSignIn) return;
+      activeFirebaseSignIn = false;
+      try {
+        await firebaseSdk.current.signOut(firebaseAuth.current);
+        if (firebaseCredentials?.email && firebaseCredentials?.password) {
+          await firebaseSdk.current.signInWithEmailAndPassword(firebaseAuth.current, firebaseCredentials.email, firebaseCredentials.password);
+        }
+      } catch (error) {
+        setErr(error.message || "Verification completed, but your Firebase session could not be restored. Sign in again to continue.");
+      }
+    };
     try {
       let idToken = firebaseIdToken;
       if (firebaseMode && !idToken) {
@@ -83,11 +95,12 @@ export default function OtpStep({ userId, phone, phoneProvider, sentTo, onVerifi
         method: "POST",
         body: { userId, code: emailCode.trim(), ...(firebaseMode ? { firebaseIdToken: idToken } : {}) },
       });
+      await restoreFirebaseAccount();
       onVerified(result);
     } catch (error) {
       setErr(error.message || "Verification failed. Check both codes and try again.");
     } finally {
-      if (activeFirebaseSignIn) await firebaseSdk.current.signOut(firebaseAuth.current);
+      await restoreFirebaseAccount();
       setBusy(false);
     }
   };

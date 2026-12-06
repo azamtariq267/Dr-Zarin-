@@ -18,3 +18,41 @@ export function getFirebaseAuth() {
   }
   return authPromise;
 }
+
+export async function createFirebaseAccount(email, password) {
+  const sdk = await getFirebaseAuth();
+  const result = await sdk.createUserWithEmailAndPassword(sdk.auth, email.trim().toLowerCase(), password);
+  return { user: result.user, idToken: await result.user.getIdToken(), sdk };
+}
+
+export async function createOrSignInFirebaseAccount(email, password) {
+  try {
+    return await createFirebaseAccount(email, password);
+  } catch (error) {
+    if (error.code !== "auth/email-already-in-use") throw error;
+    return signInFirebaseAccount(email, password);
+  }
+}
+
+export async function signInFirebaseAccount(email, password) {
+  const sdk = await getFirebaseAuth();
+  const result = await sdk.signInWithEmailAndPassword(sdk.auth, email.trim().toLowerCase(), password);
+  return { user: result.user, idToken: await result.user.getIdToken(), sdk };
+}
+
+export async function updateFirebasePassword(password) {
+  const sdk = await getFirebaseAuth();
+  if (!sdk.auth.currentUser) throw new Error("Please sign in again before changing your password.");
+  if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    throw new Error("Password must be 8+ characters with letters and numbers.");
+  }
+  await sdk.updatePassword(sdk.auth.currentUser, password);
+}
+
+export async function sendFirebasePasswordReset(email) {
+  const sdk = await getFirebaseAuth();
+  await sdk.sendPasswordResetEmail(sdk.auth, email.trim().toLowerCase(), {
+    url: `${window.location.origin}/reset-password?firebase=1`,
+    handleCodeInApp: false,
+  });
+}

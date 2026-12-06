@@ -6,6 +6,7 @@ import PasswordInput from "../../components/PasswordInput";
 import OtpStep from "../../components/OtpStep";
 import { Alert, Field, btnPrimary, inputCls } from "../../components/ui";
 import { api } from "../../lib/api";
+import { createOrSignInFirebaseAccount, firebaseConfigured } from "../../lib/firebase";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^(\+92|0092|0)?3\d{9}$/;
@@ -28,7 +29,12 @@ export default function TraineeRegister() {
     if (f.confirm !== f.password) e.confirm = "Passwords do not match";
     setErrors(e); if (Object.keys(e).length) return;
     setBusy(true);
-    try { const r = await api("/auth/register/trainee", { method: "POST", body: f }); setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo }); } catch (err) { setServerErr(err.message); } finally { setBusy(false); }
+    try {
+      const account = firebaseConfigured ? await createOrSignInFirebaseAccount(f.email, f.password) : null;
+      const { password, confirm: _confirm, ...registration } = f;
+      const r = await api("/auth/register/trainee", { method: "POST", body: { ...registration, ...(account ? { firebaseIdToken: account.idToken } : { password }) } });
+      setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, firebaseCredentials: account ? { email: f.email, password: f.password } : null });
+    } catch (err) { setServerErr(err.message); } finally { setBusy(false); }
   };
   if (otp) return <AuthShell><OtpStep {...otp} onVerified={() => navigate("/trainee-pending")} onBack={() => setOtp(null)} /></AuthShell>;
   return (

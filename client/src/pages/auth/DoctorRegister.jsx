@@ -6,6 +6,7 @@ import PasswordInput from "../../components/PasswordInput";
 import OtpStep from "../../components/OtpStep";
 import { Alert, Field, btnGhost, btnPrimary, fileToDataUrl, inputCls } from "../../components/ui";
 import { api } from "../../lib/api";
+import { createOrSignInFirebaseAccount, firebaseConfigured } from "../../lib/firebase";
 
 const PMDC_RE = /^\d{3,6}-[A-Za-z]$/;
 
@@ -79,7 +80,15 @@ export default function DoctorRegister() {
     setErrors(e);
     if (Object.keys(e).length) return;
     setBusy(true);
-    try { const r = await api("/auth/register/doctor", { method: "POST", body: f }); setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo }); }
+    try {
+      const account = firebaseConfigured ? await createOrSignInFirebaseAccount(f.email, f.password) : null;
+      const { password, confirm: _confirm, ...registration } = f;
+      const r = await api("/auth/register/doctor", {
+        method: "POST",
+        body: { ...registration, ...(account ? { firebaseIdToken: account.idToken } : { password }) },
+      });
+      setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, firebaseCredentials: account ? { email: f.email, password: f.password } : null });
+    }
     catch (err) { setServerErr(err.message); } finally { setBusy(false); }
   };
 

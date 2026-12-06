@@ -9,6 +9,18 @@ const env = () => ({
   oauth: (process.env.ZOOM_OAUTH_BASE || "https://zoom.us").replace(/\/$/, ""), api: (process.env.ZOOM_API_BASE || "https://api.zoom.us/v2").replace(/\/$/, ""), host: process.env.ZOOM_HOST_USER || "me",
 });
 export const zoomConfigured = () => { const e = env(); return !!(e.accountId && e.clientId && e.clientSecret); };
+const ZOOM_TIMEOUT_MS = Math.max(1000, Number(process.env.ZOOM_TIMEOUT_MS) || 10000);
+async function fetch(input, init = {}) {
+  try {
+    return await globalThis.fetch(input, { ...init, signal: AbortSignal.timeout(ZOOM_TIMEOUT_MS) });
+  } catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+      throw new ApiError(504, "Zoom did not respond in time. Please try again.");
+    }
+    console.error("Zoom connection failed:", error?.cause?.code || error?.name || "unknown error");
+    throw new ApiError(503, "Zoom could not be reached. Check the server connection and try again.");
+  }
+}
 
 let cached = { token: "", exp: 0 };
 async function token(force = false) {

@@ -15,7 +15,7 @@ The browser never talks to Zoom or MySQL. Zoom credentials, LiveKit API secrets,
 ## Server modules (`server/`)
 | File | Responsibility |
 |---|---|
-| `auth.js` | registration (patient, trainee, doctor), email OTP + verified Firebase phone token, login, password reset, `requireAuth(role)` |
+| `auth.js` | Firebase email/password registration and login, legacy-account linking, email OTP + verified Firebase phone token, password reset, `requireAuth(role)` |
 | `services/availability.js` | weekly hours per center + virtual "online" center, time off, slot generation |
 | `services/appointments.js` | create, state machine, postpone, delete, follow-up policy, audit events |
 | `services/meetings.js` | MeetingProvider: `zoom` (S2S OAuth), `livekit` (WebRTC room), and `manual` link; host/join link separation |
@@ -74,8 +74,9 @@ LiveKit room tokens are issued only for a live session after applying the same p
 The platform is therefore a conventional, access-controlled healthcare application; any future decentralised parts would be selected, optional components.
 
 ## Verification and Gemini assistant
-- In production, the client uses Firebase Phone Authentication with reCAPTCHA; the API verifies the resulting Firebase ID token with Firebase Admin and checks its phone number against the MySQL account.
+- In production, the client uses Firebase Email/Password for credentials and Firebase Phone Authentication with reCAPTCHA for SMS verification. The API verifies Firebase ID tokens with Firebase Admin and checks the phone number against the MySQL account.
 - Email verification codes are sent through Gmail SMTP. The account is marked verified only after the email code and Firebase phone token both pass. Local development without Firebase retains the legacy email/WhatsApp code path and is not suitable for production.
+- Existing password accounts are linked to Firebase after a successful legacy-password login; the one-time link token is short-lived, and the legacy password hash is cleared when linking succeeds. New password accounts are created by the Firebase client SDK, and only the Firebase UID is stored with the application profile. Application JWTs continue to carry role/profile authorization after Firebase login.
 - Firebase web configuration is public client configuration; Firebase Admin credentials and Gemini API keys stay on the server. Production startup requires Firebase project and Gmail SMTP settings.
 - The `/chat` assistant is an authenticated, non-persistent website-navigation helper. It does not answer clinical questions or have access to account data. The existing AI writing-enhancement endpoint remains a separate feature.
 

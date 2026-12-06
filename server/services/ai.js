@@ -3,25 +3,28 @@ import { ApiError } from "../util.js";
 
 // Google Gemini service for controlled writing assistance and the website-navigation chat.
 // - The API key and model come from server/.env (GEMINI_API_KEY, GEMINI_MODEL); the browser never sees them.
-// - Transient failures (HTTP 500/502/503/504, timeouts, dropped connections) are retried a few times with
-//   exponential backoff and jitter. Bad keys, unknown models, bad requests and quota errors are NOT retried.
+// - Transient failures get one short retry within a total request deadline. Bad keys, unknown models,
+//   bad requests, quota errors and timeouts are not retried.
 // - Every failure is turned into a short, safe ApiError so users can keep editing the text manually.
 
 const DEFAULT_MODEL = "gemini-flash-latest"; // alias for the newest stable Flash model; pin an exact name in .env if you prefer
-const TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 15000);
-const MAX_RETRIES = 2; // so at most 3 attempts in total
-const MAX_OUTPUT_TOKENS = 2048; // input is limited to 2000 characters; the headroom also covers any internal "thinking" tokens
+const MIN_REQUEST_TIMEOUT_MS = process.env.GEMINI_API_BASE ? 1000 : 10000;
+const TIMEOUT_MS = Math.max(MIN_REQUEST_TIMEOUT_MS, Number(process.env.AI_TIMEOUT_MS) || 12000);
+const TOTAL_TIMEOUT_MS = Math.max(TIMEOUT_MS, Number(process.env.AI_TOTAL_TIMEOUT_MS) || 15000);
+const MAX_RETRIES = Math.min(1, Math.max(0, Number(process.env.AI_MAX_RETRIES ?? 1) || 0));
+const MAX_OUTPUT_TOKENS = 1024;
+const MAX_CHAT_OUTPUT_TOKENS = 512;
 
 export const aiConfigured = () => Boolean(process.env.GEMINI_API_KEY);
 
-let cached = { key: null, base: null, client: null };
-function getClient() {
+let cached = { key: null, base: null, timeout: null, client: null };
+function getClient(timeout = TIMEOUT_MS) {
   const key = process.env.GEMINI_API_KEY;
   const base = process.env.GEMINI_API_BASE || ""; // only used by tests, to point at a local stand-in
-  if (!cached.client || cached.key !== key || cached.base !== base) {
-    const httpOptions = { timeout: TIMEOUT_MS, retryOptions: { attempts: 1 } }; // we do our own bounded retries
+  if (!cached.client || cached.key !== key || cached.base !== base || cached.timeout !== timeout) {
+    const httpOptions = { timeout, retryOptions: { attempts: 1 } }; // we do our own bounded retries
     if (base) httpOptions.baseUrl = base;
-    cached = { key, base, client: new GoogleGenAI({ apiKey: key, httpOptions }) };
+    cached = { key, base, timeout, client: new GoogleGenAI({ apiKey: key, httpOptions }) };
   }
   return cached.client;
 }
@@ -43,7 +46,7 @@ export function classify(err) {
   return { kind: "unknown", status };
 }
 
-const RETRYABLE = new Set(["transient", "timeout", "network"]);
+const RETRYABLE = new Set(["transient", "network"]);
 
 // What the user sees. Details (status, kind) go to the server log only; the key and the text are never logged.
 const FAILURES = {
@@ -58,9 +61,9 @@ const FAILURES = {
 };
 const failure = (kind) => { const [status, code, message] = FAILURES[kind] || FAILURES.unknown; return new ApiError(status, message, { code }); };
 
-// Exponential backoff with jitter: wait a random time between 0 and base * 2^attempt (capped at 4 s).
+// Short jittered backoff keeps transient failures from delaying the user.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const backoffMs = (attempt) => Math.random() * Math.min(4000, Number(process.env.AI_RETRY_BASE_MS || 500) * 2 ** attempt);
+const backoffMs = () => Math.random() * Math.min(500, Number(process.env.AI_RETRY_BASE_MS) || 200);
 
 function readText(response) {
   const reason = response?.promptFeedback?.blockReason || response?.candidates?.[0]?.finishReason;
@@ -76,18 +79,32 @@ function readText(response) {
 async function generate({ contents, system, maxOutputTokens }) {
   if (!aiConfigured()) throw new ApiError(503, "Gemini is not configured on this server. You can continue without AI.", { code: "AI_NOT_CONFIGURED" });
   const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
   for (let attempt = 0; ; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      console.error(`AI request failed (timeout, attempt ${attempt}).`);
+      throw failure("timeout");
+    }
     try {
-      const response = await getClient().models.generateContent({
+      const response = await getClient(Math.min(TIMEOUT_MS, remaining)).models.generateContent({
         model,
         contents,
-        config: { systemInstruction: system, maxOutputTokens, temperature: 0.3 },
+        config: {
+          systemInstruction: system,
+          maxOutputTokens,
+          temperature: 0.3,
+          thinkingConfig: { thinkingLevel: "LOW" },
+        },
       });
       return readText(response);
     } catch (err) {
       if (err instanceof ApiError) throw err; // our own empty/blocked errors: do not retry
       const { kind, status } = classify(err);
-      if (RETRYABLE.has(kind) && attempt < MAX_RETRIES) { await sleep(backoffMs(attempt)); continue; }
+      if (RETRYABLE.has(kind) && attempt < MAX_RETRIES && deadline - Date.now() >= MIN_REQUEST_TIMEOUT_MS) {
+        await sleep(Math.min(backoffMs(), Math.max(0, deadline - Date.now() - 100)));
+        continue;
+      }
       console.error(`AI request failed (${kind}${status ? `, HTTP ${status}` : ""}, attempt ${attempt + 1}).`);
       throw failure(kind);
     }
@@ -112,5 +129,5 @@ export async function chatWithGemini(messages) {
     role: role === "assistant" ? "model" : "user",
     parts: [{ text: content }],
   }));
-  return generate({ contents, system: CHAT_SYSTEM, maxOutputTokens: 1024 });
+  return generate({ contents, system: CHAT_SYSTEM, maxOutputTokens: MAX_CHAT_OUTPUT_TOKENS });
 }
