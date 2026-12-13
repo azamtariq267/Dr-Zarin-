@@ -3,10 +3,12 @@ import { Link, useNavigate } from "react-router-dom";
 import { Camera, CheckCircle2, Upload } from "lucide-react";
 import AuthShell from "../../components/AuthShell";
 import PasswordInput from "../../components/PasswordInput";
-import OtpStep from "../../components/OtpStep";
+import EmailVerificationStep from "../../components/EmailVerificationStep";
 import { Alert, Field, btnGhost, btnPrimary, fileToDataUrl, inputCls } from "../../components/ui";
 import { api } from "../../lib/api";
-import { createOrSignInFirebaseAccount, firebaseConfigured } from "../../lib/firebase";
+import { createOrSignInFirebaseAccount, firebaseConfigured, sendFirebaseEmailVerification } from "../../lib/firebase";
+import { firebaseErrorMessage } from "../../lib/firebase-errors";
+import { hasStrongPassword, PASSWORD_ERROR } from "../../lib/validation";
 
 const PMDC_RE = /^\d{3,6}-[A-Za-z]$/;
 
@@ -60,19 +62,19 @@ function LiveCamera({ value, onChange, error }) {
 export default function DoctorRegister() {
   const navigate = useNavigate();
   const [f, setF] = useState({ name: "", email: "", phone: "", pmdc: "", specialization: "", hospital: "", password: "", confirm: "", cnicFront: "", cnicBack: "", selfie: "" });
-  const [errors, setErrors] = useState({}); const [serverErr, setServerErr] = useState(""); const [busy, setBusy] = useState(false); const [otp, setOtp] = useState(null);
+  const [errors, setErrors] = useState({}); const [serverErr, setServerErr] = useState(""); const [firebaseErrorCode, setFirebaseErrorCode] = useState(""); const [busy, setBusy] = useState(false); const [verification, setVerification] = useState(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const setV = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
 
   const submit = async (ev) => {
-    ev.preventDefault(); setServerErr("");
+    ev.preventDefault(); setServerErr(""); setFirebaseErrorCode("");
     const e = {};
     if (f.name.trim().length < 3) e.name = "Enter your full name";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) e.email = "Enter a valid email";
     if (!/^(\+92|0092|0)?3\d{9}$/.test(f.phone.replace(/[\s-]/g, ""))) e.phone = "Enter a valid mobile number";
     if (!PMDC_RE.test(f.pmdc.trim())) e.pmdc = "PMDC number is required, e.g. 12345-P";
     if (!f.specialization.trim()) e.specialization = "Required";
-    if (f.password.length < 8 || !/[A-Za-z]/.test(f.password) || !/\d/.test(f.password)) e.password = "8+ characters with letters and numbers";
+    if (!hasStrongPassword(f.password)) e.password = PASSWORD_ERROR;
     if (f.confirm !== f.password) e.confirm = "Passwords do not match";
     if (!f.cnicFront) e.cnicFront = "CNIC front is required";
     if (!f.cnicBack) e.cnicBack = "CNIC back is required";
@@ -81,22 +83,24 @@ export default function DoctorRegister() {
     if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      const account = firebaseConfigured ? await createOrSignInFirebaseAccount(f.email, f.password) : null;
-      const { password, confirm: _confirm, ...registration } = f;
-      const r = await api("/auth/register/doctor", {
+      if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+      const account = await createOrSignInFirebaseAccount(f.email, f.password);
+      if (!account.user.emailVerified) await sendFirebaseEmailVerification(account.user, "doctor");
+      const { password: _password, confirm: _confirm, ...registration } = f;
+      await api("/auth/register/doctor", {
         method: "POST",
-        body: { ...registration, ...(account ? { firebaseIdToken: account.idToken } : { password }) },
+        body: { ...registration, firebaseIdToken: account.idToken },
       });
-      setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, firebaseCredentials: account ? { email: f.email, password: f.password } : null });
+      setVerification({ email: account.user.email || f.email, role: "doctor" });
     }
-    catch (err) { setServerErr(err.message); } finally { setBusy(false); }
+    catch (err) { setFirebaseErrorCode(err.code || ""); setServerErr(firebaseErrorMessage(err, "password")); } finally { setBusy(false); }
   };
 
-  if (otp) return <AuthShell><OtpStep {...otp} onVerified={() => navigate("/doctor-pending")} onBack={() => setOtp(null)} /></AuthShell>;
+  if (verification) return <AuthShell><EmailVerificationStep {...verification} onVerified={() => navigate("/doctor-login", { replace: true })} onBack={() => setVerification(null)} /></AuthShell>;
   return (
     <AuthShell wide>
       <h2 className="text-xl font-semibold sm:text-2xl">Doctor Registration</h2>
-      <p className="theme-muted mt-1 text-sm">Your account stays <b>pending</b> until your PMDC number and identity documents are verified.</p>
+      <p className="theme-muted mt-1 text-sm">Verify your email first. Your account then stays <b>pending</b> until your PMDC number and identity documents are verified.</p>
       <form onSubmit={submit} noValidate className="mt-5 space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Full Name" required error={errors.name}><input value={f.name} onChange={set("name")} placeholder="Dr. Full Name" className={inputCls(errors.name)} /></Field>
@@ -114,6 +118,7 @@ export default function DoctorRegister() {
         </div>
         <LiveCamera value={f.selfie} onChange={setV("selfie")} error={errors.selfie} />
         <Alert>{serverErr}</Alert>
+        {firebaseErrorCode === "auth/invalid-credential" && <p className="-mt-2 text-sm"><Link to="/forgot-password" className="font-medium text-purple-600 hover:underline dark:text-purple-400">Reset the password for this existing account</Link></p>}
         <button className={`${btnPrimary} w-full`} disabled={busy}>{busy ? "Submitting…" : "Submit for verification"}</button>
       </form>
       <p className="theme-muted mt-5 text-center text-sm">Already registered? <Link to="/doctor-login" className="font-medium text-purple-600 dark:text-purple-400">Doctor login</Link></p>
@@ -127,7 +132,7 @@ export function DoctorPending() {
       <div className="space-y-4 text-center">
         <CheckCircle2 size={44} className="mx-auto text-emerald-500" />
         <h2 className="text-xl font-semibold">Verification submitted</h2>
-        <p className="theme-muted text-sm">Your contact details are confirmed. Our team will check your PMDC number and documents, then email you when your doctor account is approved.</p>
+        <p className="theme-muted text-sm">Your email is verified. Sign in with your doctor email and password after the administrator approves your PMDC number and documents.</p>
         <Link to="/" className={`${btnPrimary} w-full`}>Back to website</Link>
       </div>
     </AuthShell>

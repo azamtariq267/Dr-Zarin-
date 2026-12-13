@@ -3,44 +3,48 @@ import { Link, useNavigate } from "react-router-dom";
 import { CheckCircle2 } from "lucide-react";
 import AuthShell from "../../components/AuthShell";
 import PasswordInput from "../../components/PasswordInput";
-import OtpStep from "../../components/OtpStep";
+import EmailVerificationStep from "../../components/EmailVerificationStep";
 import { Alert, Field, btnPrimary, inputCls } from "../../components/ui";
 import { api } from "../../lib/api";
-import { createOrSignInFirebaseAccount, firebaseConfigured } from "../../lib/firebase";
+import { createOrSignInFirebaseAccount, firebaseConfigured, sendFirebaseEmailVerification } from "../../lib/firebase";
+import { firebaseErrorMessage } from "../../lib/firebase-errors";
+import { hasStrongPassword, PASSWORD_ERROR } from "../../lib/validation";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^(\+92|0092|0)?3\d{9}$/;
 const LEVELS = ["Medical student", "House officer", "Postgraduate resident", "Surgical resident", "Fellow", "Other"];
 
-// Trainees register openly, verify their contact details, then wait for the doctor's approval.
+// Trainees register openly, verify their email, then wait for the doctor's approval.
 export default function TraineeRegister() {
   const navigate = useNavigate();
   const [f, setF] = useState({ name: "", phone: "", email: "", institution: "", trainingLevel: LEVELS[3], password: "", confirm: "" });
-  const [errors, setErrors] = useState({}); const [serverErr, setServerErr] = useState(""); const [busy, setBusy] = useState(false); const [otp, setOtp] = useState(null);
+  const [errors, setErrors] = useState({}); const [serverErr, setServerErr] = useState(""); const [firebaseErrorCode, setFirebaseErrorCode] = useState(""); const [busy, setBusy] = useState(false); const [verification, setVerification] = useState(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const submit = async (ev) => {
-    ev.preventDefault(); setServerErr("");
+    ev.preventDefault(); setServerErr(""); setFirebaseErrorCode("");
     const e = {};
     if (f.name.trim().length < 3) e.name = "Enter your full name";
     if (!PHONE_RE.test(f.phone.replace(/[\s-]/g, ""))) e.phone = "Enter a valid mobile number";
     if (!EMAIL_RE.test(f.email)) e.email = "Enter a valid email";
     if (f.institution.trim().length < 2) e.institution = "Enter your institution or hospital";
-    if (f.password.length < 8 || !/[A-Za-z]/.test(f.password) || !/\d/.test(f.password)) e.password = "8+ characters with letters and numbers";
+    if (!hasStrongPassword(f.password)) e.password = PASSWORD_ERROR;
     if (f.confirm !== f.password) e.confirm = "Passwords do not match";
     setErrors(e); if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      const account = firebaseConfigured ? await createOrSignInFirebaseAccount(f.email, f.password) : null;
-      const { password, confirm: _confirm, ...registration } = f;
-      const r = await api("/auth/register/trainee", { method: "POST", body: { ...registration, ...(account ? { firebaseIdToken: account.idToken } : { password }) } });
-      setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, firebaseCredentials: account ? { email: f.email, password: f.password } : null });
-    } catch (err) { setServerErr(err.message); } finally { setBusy(false); }
+      if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+      const account = await createOrSignInFirebaseAccount(f.email, f.password);
+      if (!account.user.emailVerified) await sendFirebaseEmailVerification(account.user, "trainee");
+      const { password: _password, confirm: _confirm, ...registration } = f;
+      await api("/auth/register/trainee", { method: "POST", body: { ...registration, firebaseIdToken: account.idToken } });
+      setVerification({ email: account.user.email || f.email, role: "trainee" });
+    } catch (err) { setFirebaseErrorCode(err.code || ""); setServerErr(firebaseErrorMessage(err, "password")); } finally { setBusy(false); }
   };
-  if (otp) return <AuthShell><OtpStep {...otp} onVerified={() => navigate("/trainee-pending")} onBack={() => setOtp(null)} /></AuthShell>;
+  if (verification) return <AuthShell><EmailVerificationStep {...verification} onVerified={() => navigate("/trainee-login", { replace: true })} onBack={() => setVerification(null)} /></AuthShell>;
   return (
     <AuthShell wide>
       <h2 className="text-xl font-semibold sm:text-2xl">Request a trainee account</h2>
-      <p className="theme-muted mt-1 text-sm">For doctors and students attending Prof. Zarin's classes and conferences. The doctor approves each account.</p>
+      <p className="theme-muted mt-1 text-sm">For doctors and students attending Prof. Zarin's classes and conferences. Verify your email; the doctor approves each account.</p>
       <form onSubmit={submit} noValidate className="mt-5 space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Full name" required error={errors.name}><input value={f.name} onChange={set("name")} autoComplete="name" className={inputCls(errors.name)} /></Field>
@@ -54,6 +58,7 @@ export default function TraineeRegister() {
           <Field label="Confirm password" required error={errors.confirm}><PasswordInput value={f.confirm} onChange={set("confirm")} error={errors.confirm} autoComplete="new-password" /></Field>
         </div>
         <Alert>{serverErr}</Alert>
+        {firebaseErrorCode === "auth/invalid-credential" && <p className="-mt-2 text-sm"><Link to="/forgot-password" className="font-medium text-purple-600 hover:underline dark:text-purple-400">Reset the password for this existing account</Link></p>}
         <button className={`${btnPrimary} w-full`} disabled={busy}>{busy ? "Please wait…" : "Request account"}</button>
       </form>
       <p className="theme-muted mt-5 text-center text-sm">Already approved? <Link to="/trainee-login" className="font-medium text-purple-600 dark:text-purple-400">Trainee login</Link></p>
@@ -67,7 +72,7 @@ export function TraineePending() {
       <div className="space-y-4 text-center">
         <CheckCircle2 size={44} className="mx-auto text-emerald-500" />
         <h2 className="text-xl font-semibold">Request received</h2>
-        <p className="theme-muted text-sm">Your contact details are verified. The doctor will review your trainee account; you can sign in once it is approved.</p>
+        <p className="theme-muted text-sm">Your email is verified. Sign in with your trainee email and password after the doctor approves your request.</p>
         <Link to="/" className={`${btnPrimary} w-full`}>Back to website</Link>
       </div>
     </AuthShell>

@@ -1,3 +1,5 @@
+import { getCurrentFirebaseIdToken } from "./firebase";
+
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 export const getToken = () => localStorage.getItem("zc_token");
 
@@ -51,9 +53,15 @@ export async function api(path, options = {}) {
   const showSuccess = notifyResponse && shouldNotifySuccess(method, path);
   const token = getToken();
   try {
+    const firebaseIdToken = token ? await getCurrentFirebaseIdToken() : null;
     const res = await fetch(`${API_BASE}${path}`, {
       ...requestOptions,
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(requestOptions.headers || {}) },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(firebaseIdToken ? { "X-Firebase-ID-Token": firebaseIdToken } : {}),
+        ...(requestOptions.headers || {}),
+      },
       body: requestOptions.body && typeof requestOptions.body !== "string" ? JSON.stringify(requestOptions.body) : requestOptions.body,
     });
     const data = await readResponse(res);
@@ -69,7 +77,15 @@ export async function api(path, options = {}) {
 export async function upload(path, formData, method = "POST", { notify: notifyResponse = true } = {}) {
   const token = getToken();
   try {
-    const res = await fetch(`${API_BASE}${path}`, { method, headers: token ? { Authorization: `Bearer ${token}` } : {}, body: formData });
+    const firebaseIdToken = token ? await getCurrentFirebaseIdToken() : null;
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(firebaseIdToken ? { "X-Firebase-ID-Token": firebaseIdToken } : {}),
+      },
+      body: formData,
+    });
     const data = await readResponse(res);
     if (!res.ok) throw responseError(data, res, "Upload");
     if (notifyResponse && shouldNotifySuccess(method.toUpperCase(), path)) notify("success", successMessage(method.toUpperCase(), path, data));
@@ -80,12 +96,14 @@ export async function upload(path, formData, method = "POST", { notify: notifyRe
 }
 
 // Upload with progress (large videos): onProgress(0..100).
-export function uploadProgress(path, formData, onProgress, method = "POST", { notify: notifyResponse = true } = {}) {
+export async function uploadProgress(path, formData, onProgress, method = "POST", { notify: notifyResponse = true } = {}) {
+  const token = getToken();
+  const firebaseIdToken = token ? await getCurrentFirebaseIdToken() : null;
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open(method, `${API_BASE}${path}`);
-    const token = getToken();
     if (token) x.setRequestHeader("Authorization", `Bearer ${token}`);
+    if (firebaseIdToken) x.setRequestHeader("X-Firebase-ID-Token", firebaseIdToken);
     x.upload.onprogress = (event) => event.lengthComputable && onProgress?.(Math.round((event.loaded / event.total) * 100));
     x.onerror = () => reject(reportError(new Error("The upload failed. Check your connection and try again."), notifyResponse));
     x.onload = () => {

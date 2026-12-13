@@ -13,6 +13,7 @@ import Live from "./pages/public/Live";
 import Auth from "./pages/auth/Auth";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import ResetPassword from "./pages/auth/ResetPassword";
+import VerifyEmail from "./pages/auth/VerifyEmail";
 import DoctorRegister, { DoctorPending } from "./pages/auth/DoctorRegister";
 import AdminApprovals from "./pages/admin/AdminApprovals";
 import AOverview from "./pages/admin/Overview";
@@ -83,7 +84,7 @@ function Guard({ role, children }) {
   return children;
 }
 
-const BARE = ["/login", "/register", "/doctor-login", "/doctor-register", "/doctor-pending", "/trainee-login", "/trainee-register", "/trainee-pending", "/forgot-password", "/reset-password", "/admin-login", "/admin-approvals"];
+const BARE = ["/login", "/register", "/doctor-login", "/doctor-register", "/doctor-pending", "/trainee-login", "/trainee-register", "/trainee-pending", "/forgot-password", "/reset-password", "/verify-email", "/admin-login", "/admin-approvals"];
 
 // Scroll to top on route change, or to the #section when the URL has a hash
 function ScrollManager() {
@@ -106,7 +107,7 @@ export default function App() {
         <Route path="/login" element={<Auth />} /><Route path="/register" element={<Auth />} /><Route path="/doctor-login" element={<Auth />} />
         <Route path="/trainee-login" element={<Auth />} /><Route path="/trainee-register" element={<TraineeRegister />} /><Route path="/trainee-pending" element={<TraineePending />} />
         <Route path="/doctor-register" element={<DoctorRegister />} /><Route path="/doctor-pending" element={<DoctorPending />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} /><Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} /><Route path="/reset-password" element={<ResetPassword />} /><Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/admin-approvals" element={<AdminApprovals />} /><Route path="/admin-login" element={<Auth />} />
         <Route path="/admin" element={<Guard role="admin"><PortalLayout role="admin" links={ADMIN_LINKS} bottom={ADMIN_BOTTOM} /></Guard>}>
           <Route index element={<AOverview />} /><Route path="website" element={<WebsiteContent />} /><Route path="media" element={<MediaLibrary />} /><Route path="trainees" element={<DTrainees />} /><Route path="approvals" element={<AdminApprovals />} /><Route path="notifications" element={<Notifications />} /><Route path="profile" element={<AccountProfile />} />

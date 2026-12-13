@@ -18,7 +18,7 @@ export function mapItem(r, { staff = false } = {}) {
     id: r.id, title: r.title, description: r.description || "", altText: r.alt_text || "", type: r.type, mime: r.mime, size: Number(r.size),
     category: r.category_id ? { id: r.category_id, name: r.category_name } : null,
     featured: !!r.featured, createdAt: r.created_at,
-    url: open ? publicFileUrl(r.file_id) : signFile(r.file_id, 3600),
+    url: open ? (r.imagekit_url || publicFileUrl(r.file_id)) : signFile(r.file_id, 3600),
     ...(staff ? { visibility: r.visibility, published: !!r.published, sortOrder: r.sort_order, publishFrom: utcToPkt(r.publish_from), publishTo: utcToPkt(r.publish_to), live, originalName: r.original_name } : { visibility: r.visibility }),
   };
 }

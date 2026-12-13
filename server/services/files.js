@@ -54,7 +54,7 @@ export async function storeUpload(file, { ownerId, purpose, allow = ["image"], m
     fs.renameSync(file.path, path.join(STORAGE_DIR, storageName));
     const original = String(file.originalname || "upload").replace(/[\x00-\x1f\\/]/g, "_").slice(0, 200);
     await q("INSERT INTO files (id, owner_id, purpose, original_name, mime, size, storage_name, sha256) VALUES (?,?,?,?,?,?,?,?)", [id, ownerId || null, purpose, original, t.mime, file.size, storageName, sha]);
-    return { id, mime: t.mime, kind: t.kind, size: file.size, name: original };
+    return { id, mime: t.mime, kind: t.kind, size: file.size, name: original, storageName };
   } catch (e) { discard(file); throw e; }
 }
 

@@ -1,13 +1,12 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import jwt from "jsonwebtoken";
 import { q, one, tx } from "../db.js";
 import { requireAuth } from "../auth.js";
 import { ApiError, ISO, clean, isoUtc, label24, notify, sqlTime12, todayPK, uid } from "../util.js";
 import { cancelMeeting, ensureMeeting, meetingFor, meetingView, rescheduleMeeting, setMeetingStatus } from "../services/meetings.js";
 import { createLiveKitToken, livekitConfigured } from "../services/livekit.js";
 import { sessionAudience } from "../services/session-notifications.js";
-import { getUser } from "../services/users.js";
+import { viewer } from "../services/viewer.js";
 
 // Education sessions: classes, conferences and public events with Zoom, LiveKit, or a pasted meeting link.
 // Access is decided on the server for every request; hidden buttons are never the boundary.
@@ -21,9 +20,6 @@ const REC = ["public", "trainees", "selected", "none"];
 const FIELDS = "s.*, u.name AS host_name";
 const BASE = `SELECT ${FIELDS}, m.id AS m_id, m.provider AS m_provider, m.join_url AS m_join_url, m.start_url AS m_start_url, m.passcode AS m_passcode, m.status AS m_status, m.start_at AS m_start_at, m.duration_min AS m_duration, (SELECT COUNT(*) FROM session_participants sp WHERE sp.session_id = s.id) AS participant_count FROM sessions s JOIN users u ON u.id = s.host_id LEFT JOIN meetings m ON m.session_id = s.id`;
 
-async function viewer(req) { // optional sign-in for public endpoints
-  try { const p = jwt.verify((req.headers.authorization || "").replace("Bearer ", ""), process.env.JWT_SECRET || "dev-only-secret-change-me"); const u = await getUser(p.id); return u && (u.role === "doctor" || u.status === "approved") ? u : null; } catch { return null; }
-}
 const invitedTo = async (sid, uid_) => !!(uid_ && await one("SELECT 1 FROM session_participants WHERE session_id = ? AND user_id = ?", [sid, uid_]));
 const isHost = (u, s) => u?.role === "doctor" && u.id === s.host_id;
 const allowed = (rule, u, invited, host) => host || rule === "public" || (rule === "trainees" && u?.role === "trainee") || (rule === "selected" && invited);

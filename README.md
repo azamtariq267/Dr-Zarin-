@@ -26,7 +26,9 @@ npm run dev                 # http://localhost:5173
 
 Demo users are not created by default. `SEED_DEMO=true` and `npm run seed` are local-development utilities only; both are blocked in production. Existing seed accounts in the configured database are disabled by migration `005_disable_seeded_demo_accounts.sql`, while their linked history is retained.
 
-In local development without Firebase, verification codes are printed to the server console and optionally sent by WhatsApp. With Firebase configured, email/password accounts and SMS phone verification use Firebase Authentication; the API keeps application profiles, roles, approval checks, and short-lived application sessions. Production requires Firebase Email/Password and Phone sign-in plus Gmail SMTP; both phone and email must be verified before an account is activated.
+Authentication uses Firebase Email/Password and Google only. Firebase sends built-in email verification and password-reset links. Phone Authentication, numeric OTPs, and custom SMTP verification/reset emails are not used; the phone field collected during registration is contact information only. Express verifies Firebase ID tokens and the `email_verified` claim before issuing application JWTs and on protected requests. MySQL remains the source of truth for profile, role, disabled-account, and approval status.
+
+After registration, users must click Firebase's verification link and then sign in themselves through the appropriate portal (patient, doctor, or trainee). Doctors still need administrator approval before the doctor portal grants access. Firebase delivers its own authentication emails; the app cannot force Gmail to place messages in the inbox. Users should check Spam/Promotions and add Firebase's sender to contacts. To improve delivery, customize the Firebase Authentication email templates in the Firebase Console and configure the project's email-action domain and authorized domains. Inbox placement is ultimately controlled by the recipient's mail provider.
 
 ### Database commands
 ```bash
@@ -48,22 +50,33 @@ The base schema is in `server/sql/schema.sql`; numbered updates in `server/sql/m
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_TIMEOUT_MS`, `AI_TOTAL_TIMEOUT_MS` | Optional website assistant chat and "Enhance with AI" writing help using Google Gemini. The key stays on the server; requests use low thinking and a bounded deadline (Google requires at least 10 seconds). Run `npm run ai:check` in `server/` to test your key and model against the real service |
 | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`, `ZOOM_HOST_USER` | Zoom (optional, see below) |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Optional LiveKit WebRTC provider for live sessions. The API secret stays on the server |
-| `SMTP_USER`, `SMTP_PASS`, `SMTP_HOST`, `SMTP_PORT` | Gmail verification/reset email. Use a Gmail App Password. Required in production |
-| `FIREBASE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` | Firebase Admin project and server credentials for verifying Firebase Auth ID tokens and managing password resets. Required in production; keep service-account files outside the repository |
+| `IMAGEKIT_URL_ENDPOINT`, `IMAGEKIT_PRIVATE_KEY` | Optional ImageKit CDN for published public website images/videos. The private key stays on the server; private files remain local |
+| `SMTP_USER`, `SMTP_PASS`, `SMTP_HOST`, `SMTP_PORT` | Optional Gmail for administrative account-status notifications; not used for authentication emails |
+| `FIREBASE_PROJECT_ID` | Firebase project used to verify Firebase Auth ID tokens and email-verification state. Required in production |
+| `FIREBASE_CHECK_REVOKED`, `GOOGLE_APPLICATION_CREDENTIALS` | Optional revocation checks; set `FIREBASE_CHECK_REVOKED=true` only when Firebase Admin service-account credentials or hosting ADC are configured |
 | `TWILIO_*` or `WA_*` | Optional WhatsApp delivery for local development |
 | `RATE_LIMIT_MAX` | Auth attempts per 15 minutes per IP (default 40) |
 
-Client: copy `client/.env.example` to `client/.env.local`, configure the Firebase web app values, and set `VITE_API_URL` (default `http://localhost:5000/api`). Enable Firebase **Email/Password** and **Phone** providers and add the site hostname to Firebase Authentication's authorized domains. Set the same project ID in `server/.env` and provide Firebase Admin credentials there. The browser sends Firebase ID tokens to the API; the server verifies the token before creating an account or issuing an application session, and checks the phone number before marking an account verified. Pakistani phone numbers are normalized to `+92` E.164 format. For development, Firebase Console's **Phone numbers for testing** can be used instead of real SMS delivery.
+Client: copy `client/.env.example` to `client/.env.local`, configure the Firebase web app values, and set `VITE_API_URL` (default `http://localhost:5000/api`). Enable Firebase **Email/Password** and **Google** providers and add the site hostname to Firebase Authentication's authorized domains. Leave **Phone** disabled. Set the matching `FIREBASE_PROJECT_ID` in `server/.env`. ID-token signature verification uses Google's public signing keys and does not require a service-account key. If you enable `FIREBASE_CHECK_REVOKED=true`, also configure `GOOGLE_APPLICATION_CREDENTIALS` or hosting ADC. Registration creates the Firebase Email/Password user, sends Firebase's verification link, and creates the MySQL profile. Users can resend the link and check verification status. The API verifies Firebase ID tokens, provider, UID, email, and `email_verified` before creating an application JWT; protected API requests also require a currently valid verified Firebase token. Google sign-in is available to existing ZarinCare profiles with a verified Google email. Registration phone numbers remain contact details and are not used to authenticate.
 
-Existing accounts keep working during migration: on their first successful sign-in with the previous password, the client creates or signs into the matching Firebase email/password account and links its UID to the existing profile. The legacy password hash is cleared after linking. Future sign-ins and password resets are handled by Firebase. New registrations send the Firebase ID token to the API; passwords are not stored by the application server.
+Existing MySQL profiles and their application history are preserved. A verified Firebase identity with the same email and requested role is linked to an unlinked existing profile during sign-in, and any legacy password hash is cleared. Users must have an Email/Password or Google identity in the configured Firebase project to sign in; application passwords are not stored by the server.
 
 ### Production setup
 
 1. Configure a reachable MySQL 8 instance with `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` in `server/.env`. The API uses MySQL as its source of truth; it does not connect to a made-up or bundled database.
-2. Create a Firebase project, enable **Authentication → Email/Password** and **Phone**, configure the client values in `client/.env.local`, and set the matching `FIREBASE_PROJECT_ID` on the server. Provide Firebase Admin credentials using `GOOGLE_APPLICATION_CREDENTIALS` or the hosting platform's Application Default Credentials. Do not commit the service-account JSON file or share it in chat.
-3. Enable 2-Step Verification for the Gmail sender and create an App Password. Set `SMTP_USER` and `SMTP_PASS` on the server. Registration uses email codes sent through this SMTP account.
+2. Create a Firebase project, enable **Authentication → Email/Password** and **Google**, keep **Phone** disabled, configure the client values in `client/.env.local`, and set the matching `FIREBASE_PROJECT_ID` on the server. Add every deployed frontend hostname under Firebase Authentication's authorized domains. Firebase ID-token signature verification needs the project ID but not a service-account key. For optional token-revocation checks, set `FIREBASE_CHECK_REVOKED=true` and provide Admin credentials through `GOOGLE_APPLICATION_CREDENTIALS` or hosting ADC. Never commit or share the service-account JSON file.
+3. Configure an optional SMTP sender only if administrative account-status emails are required. Firebase sends registration verification and password-reset emails itself.
 4. Put `GEMINI_API_KEY` only in `server/.env` or the server's secret manager. The `/chat` assistant is limited to website help, does not save conversations, and is not for medical advice. "Enhance with AI" remains a separate writing tool.
-5. Set `NODE_ENV=production`, `JWT_SECRET`, `ADMIN_KEY`, and `CLIENT_URL`, then run `npm run migrate` in `server/` and start the API. Production startup refuses to run when Firebase or Gmail verification settings are missing. Demo seeding is opt-in for local development and blocked in production.
+5. Set `NODE_ENV=production`, `JWT_SECRET`, `ADMIN_KEY`, and `CLIENT_URL`, then run `npm run migrate` in `server/` and start the API. Production startup requires the Firebase project ID. Demo seeding is opt-in for local development and blocked in production.
+
+### Online deployment checklist
+
+- Deploy the Vite `client/` as a static site and set its build-time `VITE_API_URL` to the public HTTPS API base ending in `/api`. Configure the host to serve `index.html` for client-side routes such as `/login` and `/reset-password`.
+- Deploy `server/` as a Node.js service with the `server` directory as its working directory, `npm start` as its start command, and all server variables from `server/.env.example` stored as host-managed secrets. Set `NODE_ENV=production`, `CLIENT_URL` to the exact frontend origin(s), and use a strong unique `JWT_SECRET` and `ADMIN_KEY`.
+- Set the Firebase web variables only in the frontend build environment. They are public Firebase app configuration; never put Firebase Admin service-account material, MySQL credentials, JWT secrets, SMTP credentials, or provider API secrets in `client/` or any `VITE_*` variable.
+- Back up the existing MySQL database before the first production migration. Run `npm run migrate` once the backup is verified; migrations are additive/idempotent and existing account and appointment records should be retained.
+- Confirm HTTPS, MySQL network access and firewall rules, CORS origin, Firebase authorized domains/providers, email delivery, and a production login for each role before directing users to the deployment. Keep demo seeding disabled.
+- Verify the Firebase email templates, authorized domains, Email/Password and Google providers, Admin credentials, and reset/verification links on the deployed HTTPS origin.
 
 ## Zoom setup
 
@@ -86,6 +99,10 @@ For live sessions, publishing requires a configured Zoom or LiveKit meeting, or 
 
 Room media is relayed by LiveKit (an SFU), not directly peer-to-peer. Configure the LiveKit deployment's network/firewall/TURN requirements for your hosting environment. This app does not automatically record LiveKit rooms; recording requires separately configured LiveKit Egress and a protected recording-storage workflow.
 
+### ImageKit public media CDN (optional)
+
+Set `IMAGEKIT_URL_ENDPOINT` and `IMAGEKIT_PRIVATE_KEY` in the server environment to enable server-side CDN uploads for published public images and videos in the website media library. New eligible uploads and items published later are copied to ImageKit; the local file remains available as a fallback. Patient/KYC documents, profile pictures, and trainee/private media are never uploaded to ImageKit. Run `npm run migrate` after deploying to add the CDN metadata columns.
+
 **Status of the Zoom integration:** the request flow (token, create, reschedule, delete) is implemented and tested against a local stand-in for the Zoom API. It has **not yet been run against a real Zoom account**, so test it once with your credentials.
 
 ## Administrator, website content and media (new)
@@ -107,7 +124,7 @@ Uploaded files live in `server/storage`, outside any public folder. The only way
 
 **Patient:** book in-person or online (Zoom) appointments from real availability, free follow-up when eligible, see status, join/copy/share the Zoom invite, cancel or reschedule, view records, prescriptions, tests, pay invoices.
 
-**Trainee:** register (verified by OTP, approved by the doctor), see live/upcoming sessions they are authorised for, invitations, past sessions and recordings, book appointments (if the doctor allows it).
+**Trainee:** register (verified by Firebase email link, approved by the doctor), see live/upcoming sessions they are authorised for, invitations, past sessions and recordings, book appointments (if the doctor allows it).
 
 **Doctor (also the administrator of the site):**
 - Appointments: **accept**, **postpone** (moves the Zoom meeting and notifies the patient), **cancel/decline**, **delete** (soft delete, audit kept), **schedule** an appointment for any registered patient/trainee, check-in / start / complete / no-show, Zoom start link, history.
@@ -118,25 +135,21 @@ Uploaded files live in `server/storage`, outside any public folder. The only way
 
 ## Security model
 
-- Roles are re-checked in the database on every request (`requireAuth`), not trusted from the token.
+- Roles and account status are re-checked in MySQL on every protected request. Those requests also require a currently valid, email-verified Firebase ID token that matches the user.
 - Status changes follow a server-side state machine (`services/appointments.js` `FLOW`).
 - Double booking is prevented by a unique database key as well as by checks.
 - Session titles, join links and recordings are filtered by access mode on the server; restricted data is never sent to unauthorised users.
-- Passwords: bcrypt. Helmet headers, rate limiting on auth routes, parameterised SQL everywhere.
+- Firebase stores and validates passwords; the application server does not store passwords. Helmet headers, rate limiting on auth routes, parameterised SQL everywhere.
 - Doctor registration documents are stored outside the public folder and served only with the admin key.
 
 ## Automated tests
 
-`server/tests/api_suite.py` runs **100 API checks** (auth and roles, availability, booking rules, Zoom requests, postpone/cancel/delete, follow-ups, session access, recordings, data isolation). `server/tests/api_suite2.py` runs **134 more** (password policy, admin role, profile pictures for all four roles, upload validation, signed links, media library, slider/gallery visibility rules, scheduling, site content, social links, AI enhance/chat, audit log). Both are Python 3, standard library only.
+Run `cd server && npm test` for the available auth-policy, AI, LiveKit, and ImageKit unit suites. The Firebase auth tests verify supported providers, verified-email enforcement, identity matching, and server initialization without Admin credentials. Full registration/login/reset/API end-to-end testing requires the Firebase client config, matching project ID, enabled providers, and a dedicated MySQL test database. Admin credentials are needed only if revocation checks are enabled.
+
+The older `tests/api_suite.py` and `tests/api_suite2.py` still use the removed password/OTP login and registration endpoints. They are not compatible with Firebase-only authentication and must not be used as evidence that the current authentication flow works.
 
 ```bash
-node server/tests/mock-zoom.mjs &            # local stand-in for Zoom (NOT real Zoom)
-# also: node server/tests/mock-gemini.mjs &   (stand-in for the Gemini service)
-# start the API with:  GEMINI_API_KEY=testkey GEMINI_API_BASE=http://localhost:9998 ZOOM_ACCOUNT_ID=a ZOOM_CLIENT_ID=b ZOOM_CLIENT_SECRET=c \
-#   ZOOM_OAUTH_BASE=http://localhost:9999 ZOOM_API_BASE=http://localhost:9999/v2 RATE_LIMIT_MAX=1000 node index.js
-python3 server/tests/api_suite.py            # needs an empty database (demo seed)
-python3 server/tests/api_suite2.py           # run right after suite 1 on the same database
-cd server && npm run test:ai                 # 12 unit tests of the Gemini service (errors, retries, timeouts, chat) against the stand-in; no database needed
+cd server && npm test                       # unit suites; no Firebase account or MySQL database required
 ```
 
 ## Not built yet (honest status)

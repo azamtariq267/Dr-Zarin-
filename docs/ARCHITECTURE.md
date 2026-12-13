@@ -6,8 +6,8 @@ React (Vite)  --HTTPS/JSON-->  Express API  --mysql2-->  MySQL 8
                                    |
                                    +--> Zoom REST API (server-to-server OAuth)
                                    +--> LiveKit SFU (WebRTC sessions; server-minted access tokens)
-                                   +--> Firebase Phone Auth + Gmail SMTP (registration verification)
-                                   +--> SMTP / WhatsApp (reset links / local development)
+                                   +--> Firebase Email/Password + Google Authentication (email verification + password reset)
+                                   +--> Optional SMTP (administrative notifications)
                                    +--> Google Gemini API (website chat and writing enhancement)
 ```
 The browser never talks to Zoom or MySQL. Zoom credentials, LiveKit API secrets, and host-only details stay on the server.
@@ -15,7 +15,7 @@ The browser never talks to Zoom or MySQL. Zoom credentials, LiveKit API secrets,
 ## Server modules (`server/`)
 | File | Responsibility |
 |---|---|
-| `auth.js` | Firebase email/password registration and login, legacy-account linking, email OTP + verified Firebase phone token, password reset, `requireAuth(role)` |
+| `auth.js` | Firebase email/password registration and login, verified legacy-account linking, `email_verified` enforcement, `requireAuth(role)` |
 | `services/availability.js` | weekly hours per center + virtual "online" center, time off, slot generation |
 | `services/appointments.js` | create, state machine, postpone, delete, follow-up policy, audit events |
 | `services/meetings.js` | MeetingProvider: `zoom` (S2S OAuth), `livekit` (WebRTC room), and `manual` link; host/join link separation |
@@ -74,10 +74,10 @@ LiveKit room tokens are issued only for a live session after applying the same p
 The platform is therefore a conventional, access-controlled healthcare application; any future decentralised parts would be selected, optional components.
 
 ## Verification and Gemini assistant
-- In production, the client uses Firebase Email/Password for credentials and Firebase Phone Authentication with reCAPTCHA for SMS verification. The API verifies Firebase ID tokens with Firebase Admin and checks the phone number against the MySQL account.
-- Email verification codes are sent through Gmail SMTP. The account is marked verified only after the email code and Firebase phone token both pass. Local development without Firebase retains the legacy email/WhatsApp code path and is not suitable for production.
-- Existing password accounts are linked to Firebase after a successful legacy-password login; the one-time link token is short-lived, and the legacy password hash is cleared when linking succeeds. New password accounts are created by the Firebase client SDK, and only the Firebase UID is stored with the application profile. Application JWTs continue to carry role/profile authorization after Firebase login.
-- Firebase web configuration is public client configuration; Firebase Admin credentials and Gemini API keys stay on the server. Production startup requires Firebase project and Gmail SMTP settings.
+- The client uses Firebase Email/Password and Google for sign-in. Firebase Phone Authentication is disabled; the registration phone field is contact information only. Firebase's built-in verification and password-reset links handle email ownership and recovery.
+- The API verifies Firebase ID tokens using Firebase Admin and requires a verified email, supported provider, matching UID, and matching email before issuing an application JWT. Protected routes also validate the current Firebase ID token, so old application JWTs cannot bypass verification.
+- Existing MySQL profiles are preserved and may be linked after the Firebase identity proves ownership of the same email and role. Legacy password hashes are cleared only after that verified identity is established. Application JWTs continue to carry role/profile authorization after Firebase login.
+- Firebase web configuration is public client configuration. ID-token signature verification requires the Firebase project ID but not Admin credentials; optional revocation checks require Firebase Admin credentials. Gemini API keys stay on the server.
 - The `/chat` assistant is an authenticated, non-persistent website-navigation helper. It does not answer clinical questions or have access to account data. The existing AI writing-enhancement endpoint remains a separate feature.
 
 ## Files, media and website content (added in v7)

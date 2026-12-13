@@ -32,7 +32,7 @@ export default function AdminApprovals() {
         {list?.map((d) => (
           <Card key={d.id}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div><p className="font-semibold">{d.name} <span className="theme-muted font-normal">· PMDC {d.pmdc}</span></p><p className="theme-muted text-sm">{d.specialization} · {d.email} · {d.phone} · OTP {d.verified ? "verified" : "not verified"}</p></div>
+              <div><p className="font-semibold">{d.name} <span className="theme-muted font-normal">· PMDC {d.pmdc}</span></p><p className="theme-muted text-sm">{d.specialization} · {d.email} · {d.phone} · Email {d.verified ? "verified" : "not verified"}</p></div>
               <Badge>{d.status}</Badge>
             </div>
             <div className="mt-3 grid grid-cols-3 gap-3">{["cnicFront", "cnicBack", "selfie"].map((k) => <div key={k}><p className="mb-1 text-xs text-slate-500">{k === "selfie" ? "Live photo" : k === "cnicFront" ? "CNIC front" : "CNIC back"}</p><KycImg file={d.kyc[k]} adminKey={key} /></div>)}</div>

@@ -3,11 +3,13 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Lock } from "lucide-react";
 import AuthShell, { TABS } from "../../components/AuthShell";
 import PasswordInput from "../../components/PasswordInput";
-import OtpStep from "../../components/OtpStep";
+import EmailVerificationStep from "../../components/EmailVerificationStep";
 import { Alert, Field, btnPrimary, inputCls } from "../../components/ui";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
-import { createFirebaseAccount, createOrSignInFirebaseAccount, firebaseConfigured, signInFirebaseAccount } from "../../lib/firebase";
+import { createOrSignInFirebaseAccount, firebaseConfigured, sendFirebaseEmailVerification, signInFirebaseAccount, signInWithGoogle } from "../../lib/firebase";
+import { firebaseErrorMessage } from "../../lib/firebase-errors";
+import { hasStrongPassword, PASSWORD_ERROR } from "../../lib/validation";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^(\+92|0092|0)?3\d{9}$/;
@@ -26,9 +28,16 @@ function AuthForm() {
   const [form, setForm] = useState({ name: "", phone: "", email: "", identifier: "", password: "", confirm: "", terms: false });
   const [errors, setErrors] = useState({});
   const [serverErr, setServerErr] = useState("");
+  const [firebaseErrorCode, setFirebaseErrorCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [otp, setOtp] = useState(null); // { userId, sentTo, role }
+  const [verification, setVerification] = useState(null);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+
+  const showPending = (role, message) => {
+    if (role === "trainee") navigate("/trainee-pending");
+    else if (role === "doctor") navigate("/doctor-pending");
+    else setServerErr(message || "Your account is awaiting approval.");
+  };
 
   const validate = () => {
     const e = {};
@@ -36,123 +45,95 @@ function AuthForm() {
       if (form.name.trim().length < 3) e.name = "Enter your full name";
       if (!PHONE_RE.test(form.phone.replace(/[\s-]/g, ""))) e.phone = "Enter a valid mobile number";
       if (!EMAIL_RE.test(form.email)) e.email = "Enter a valid email";
-      if (form.password.length < 8 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)) e.password = "8+ characters with letters and numbers";
+      if (!hasStrongPassword(form.password)) e.password = PASSWORD_ERROR;
       if (form.confirm !== form.password) e.confirm = "Passwords do not match";
       if (!form.terms) e.terms = "You must accept the terms to continue";
     } else {
-      if (!form.identifier.trim()) e.identifier = tab === "doctor" ? "Enter your email or phone" : "Enter your email or phone";
+      if (!EMAIL_RE.test(form.identifier.trim())) e.identifier = "Enter a valid email address";
       if (!form.password) e.password = "Enter your password";
     }
     return e;
   };
 
   const finish = (res, role) => {
-    if (res.pending || res.role === "trainee" || res.role === "doctor") { navigate(role === "trainee" ? "/trainee-pending" : "/doctor-pending"); return; }
+    if (res.pending) { showPending(role, res.message); return; }
+    if (!res?.token || !res.user || res.user.role !== role) throw new Error("The server returned an invalid sign-in response. Please try again.");
     signIn(res.token, res.user);
     navigate(HOME[role] || "/patient");
   };
+  const goToRoleLogin = (role) => navigate({ patient: "/login", doctor: "/doctor-login", trainee: "/trainee-login", admin: "/admin-login" }[role] || "/login", { replace: true });
 
-  const migrateLegacyLogin = async (result, role, firebaseAccount = null) => {
-    const data = result.data || result;
-    if (!data.legacyLinkToken) return null;
-    const email = data.legacyEmail || firebaseAccount?.user.email;
-    if (!email) throw new Error("Use your registered email address to migrate this account.");
-    let account = firebaseAccount;
-    if (!account) {
-      try { account = await createFirebaseAccount(email, form.password); }
-      catch (error) {
-        if (error.code === "auth/email-already-in-use") {
-          throw new Error("A Firebase account already uses this email. Use its Firebase password or reset it before linking your old account.");
-        }
-        throw error;
+  const googleLogin = async () => {
+    setServerErr("");
+    setBusy(true);
+    const role = ROLE_OF[tab];
+    let account;
+    try {
+      account = await signInWithGoogle();
+      const result = await api("/auth/firebase/login", {
+        method: "POST",
+        body: { firebaseIdToken: account.idToken, role },
+      });
+      finish(result, role);
+    } catch (error) {
+      if (error.data?.code === "UNVERIFIED") {
+        setVerification({ email: account?.user.email || form.identifier, role });
+      } else if (error.data?.code === "PENDING") {
+        showPending(role, error.message);
+      } else {
+        setFirebaseErrorCode(error.code || "");
+        setServerErr(firebaseErrorMessage(error, "google"));
       }
+    } finally {
+      setBusy(false);
     }
-    const linked = await api("/auth/firebase/link", {
-      method: "POST",
-      body: { legacyLinkToken: data.legacyLinkToken, firebaseIdToken: account.idToken },
-    });
-    if (linked.userId) {
-      setOtp({ ...linked, role, firebaseCredentials: { email, password: form.password } });
-      return "otp";
-    }
-    finish(linked, role);
-    return "done";
   };
 
   const submit = async (ev) => {
-    ev.preventDefault(); setServerErr("");
+    ev.preventDefault(); setServerErr(""); setFirebaseErrorCode("");
     const e = validate(); setErrors(e);
     if (Object.keys(e).length) return;
     setBusy(true);
     try {
       if (tab === "register") {
-        const account = firebaseConfigured ? await createOrSignInFirebaseAccount(form.email, form.password) : null;
-        const r = await api("/auth/register/patient", {
+        if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+        const account = await createOrSignInFirebaseAccount(form.email, form.password);
+        if (!account.user.emailVerified) await sendFirebaseEmailVerification(account.user, "patient");
+        await api("/auth/register/patient", {
           method: "POST",
           body: {
             name: form.name,
             phone: form.phone,
             email: form.email,
-            ...(account ? { firebaseIdToken: account.idToken } : { password: form.password }),
+            firebaseIdToken: account.idToken,
           },
         });
-        setOtp({ userId: r.userId, phone: r.phone, phoneProvider: r.phoneProvider, sentTo: r.sentTo, role: "patient", firebaseCredentials: account ? { email: form.email, password: form.password } : null });
+        setVerification({ email: account.user.email || form.email, role: "patient" });
       } else {
         const role = ROLE_OF[tab];
-        const credentials = { identifier: form.identifier, password: form.password, role };
-        const isEmail = EMAIL_RE.test(form.identifier.trim());
-        let firebaseAccount = null;
-        if (firebaseConfigured && isEmail) {
-          try { firebaseAccount = await signInFirebaseAccount(form.identifier, form.password); }
-          catch (error) {
-            if (!["auth/invalid-credential", "auth/user-not-found", "auth/wrong-password"].includes(error.code)) throw error;
-          }
-          if (firebaseAccount) {
-            try {
-              finish(await api("/auth/firebase/login", { method: "POST", body: { firebaseIdToken: firebaseAccount.idToken, role } }), role);
-              return;
-            } catch (error) {
-              if (error.data?.code === "UNVERIFIED") {
-                setOtp({ ...error.data, role, firebaseCredentials: { email: form.identifier, password: form.password } });
-                return;
-              }
-              if (error.data?.code === "PENDING") { navigate(tab === "trainee" ? "/trainee-pending" : "/doctor-pending"); return; }
-              if (error.data?.code !== "FIREBASE_NOT_LINKED") throw error;
-              try {
-                const legacy = await api("/auth/login", { method: "POST", body: credentials });
-                const outcome = await migrateLegacyLogin(legacy, role, firebaseAccount);
-                if (outcome) return;
-              } catch (legacyError) {
-                if (!legacyError.data?.legacyLinkToken) throw legacyError;
-                const outcome = await migrateLegacyLogin(legacyError, role, firebaseAccount);
-                if (outcome) return;
-              }
-            }
-          }
-        }
+        if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+        const account = await signInFirebaseAccount(form.identifier, form.password);
         try {
-          const legacy = await api("/auth/login", { method: "POST", body: credentials });
-          if (legacy.legacyLinkToken) {
-            const outcome = await migrateLegacyLogin(legacy, role);
-            if (outcome) return;
-          } else finish(legacy, role);
+          finish(await api("/auth/firebase/login", { method: "POST", body: { firebaseIdToken: account.idToken, role } }), role);
         } catch (error) {
-          if (error.data?.legacyLinkToken) {
-            const outcome = await migrateLegacyLogin(error, role);
-            if (outcome) return;
+          if (error.data?.code === "UNVERIFIED") {
+            setVerification({ email: account.user.email || form.identifier, role });
+            return;
           }
           throw error;
         }
       }
     } catch (err) {
-      if (err.data?.code === "UNVERIFIED") setOtp({ userId: err.data.userId, phone: err.data.phone, phoneProvider: err.data.phoneProvider, sentTo: err.data.sentTo, role: ROLE_OF[tab], firebaseCredentials: firebaseConfigured && EMAIL_RE.test(form.identifier) ? { email: form.identifier, password: form.password } : null });
-      else if (err.data?.code === "PENDING") navigate(tab === "trainee" ? "/trainee-pending" : "/doctor-pending");
-      else if (err.data?.code === "FIREBASE_LOGIN_REQUIRED") setServerErr("This account has moved to Firebase. Sign in with your Firebase password using your email address.");
-      else setServerErr(err.message);
+      if (err.data?.code === "UNVERIFIED") setVerification({ email: form.identifier, role: ROLE_OF[tab] });
+      else if (err.data?.code === "PENDING") showPending(ROLE_OF[tab], err.message);
+      else {
+        setFirebaseErrorCode(err.code || "");
+        setServerErr(firebaseErrorMessage(err, "password"));
+      }
     } finally { setBusy(false); }
   };
 
-  if (otp) return <AuthShell><OtpStep {...otp} onVerified={(r) => finish(r, otp.role)} onBack={() => setOtp(null)} /></AuthShell>;
+  if (verification) return <AuthShell><EmailVerificationStep {...verification} onVerified={() => goToRoleLogin(verification.role)} onBack={() => setVerification(null)} /></AuthShell>;
 
   const heading = { login: ["Welcome Back", "Sign in to your patient account"], register: ["Create Account", "Register as a new patient"], admin: ["Administrator Access", "Sign in to the admin portal"], trainee: ["Trainee Access", "Sign in to classes, sessions and recordings"], doctor: ["Doctor Access", "Sign in to the doctor dashboard"] }[tab];
   return (
@@ -160,6 +141,11 @@ function AuthForm() {
       <h2 className="text-xl font-semibold sm:text-2xl">{heading[0]}</h2>
       <p className="theme-muted mt-1 text-sm">{heading[1]}</p>
       {tab === "doctor" && <div className="mt-4 flex items-start gap-2 rounded-lg border border-purple-200 bg-purple-50 p-3 text-xs text-purple-800 dark:border-purple-500/30 dark:bg-purple-500/10 dark:text-purple-200"><Lock size={14} className="mt-0.5 shrink-0" /> Restricted access — verified doctors only.</div>}
+      {tab !== "register" && firebaseConfigured && (
+        <button type="button" onClick={googleLogin} disabled={busy} className="mt-5 w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
+          {busy ? "Please wait…" : "Continue with Google"}
+        </button>
+      )}
       <form onSubmit={submit} noValidate className="mt-5 space-y-4">
         {tab === "register" ? (
           <>
@@ -177,12 +163,15 @@ function AuthForm() {
           </>
         ) : (
           <>
-            <Field label={firebaseConfigured ? "Email" : "Email or Phone"} error={errors.identifier}><input type={firebaseConfigured ? "email" : "text"} value={form.identifier} onChange={set("identifier")} placeholder={tab === "doctor" ? "doctor@example.com" : firebaseConfigured ? "you@example.com" : "you@example.com or 0300 1234567"} autoComplete="username" className={inputCls(errors.identifier)} /></Field>
+            <Field label="Email" error={errors.identifier}><input type="email" value={form.identifier} onChange={set("identifier")} placeholder={tab === "doctor" ? "doctor@example.com" : "you@example.com"} autoComplete="username" className={inputCls(errors.identifier)} /></Field>
             <Field label={<span className="flex justify-between"><span>Password</span></span>} error={errors.password}><PasswordInput value={form.password} onChange={set("password")} placeholder="Enter your password" error={errors.password} autoComplete="current-password" /></Field>
             <div className="text-right text-sm"><Link to="/forgot-password" className="font-medium text-purple-600 hover:underline dark:text-purple-400">Forgot password?</Link></div>
           </>
         )}
         <Alert>{serverErr}</Alert>
+        {tab === "register" && firebaseErrorCode === "auth/invalid-credential" && (
+          <p className="-mt-2 text-sm"><Link to="/forgot-password" className="font-medium text-purple-600 hover:underline dark:text-purple-400">Reset the password for this existing account</Link></p>
+        )}
         <button className={`${btnPrimary} w-full`} disabled={busy}>{busy ? "Please wait…" : tab === "register" ? "Create Account" : tab === "doctor" ? "Login as Doctor" : tab === "trainee" ? "Login as Trainee" : tab === "admin" ? "Login as Admin" : "Login"}</button>
       </form>
       <p className="theme-muted mt-5 text-center text-sm">

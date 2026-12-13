@@ -1,7 +1,11 @@
+import { hasStrongPassword, PASSWORD_ERROR } from "./validation";
+
 export const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
@@ -40,12 +44,37 @@ export async function signInFirebaseAccount(email, password) {
   return { user: result.user, idToken: await result.user.getIdToken(), sdk };
 }
 
+export async function getCurrentFirebaseUser() {
+  const sdk = await getFirebaseAuth();
+  if (typeof sdk.auth.authStateReady === "function") await sdk.auth.authStateReady();
+  return { sdk, user: sdk.auth.currentUser };
+}
+
+export async function getCurrentFirebaseIdToken() {
+  const { user } = await getCurrentFirebaseUser();
+  return user ? user.getIdToken() : null;
+}
+
+export async function sendFirebaseEmailVerification(user, role = "patient") {
+  const sdk = await getFirebaseAuth();
+  await sdk.sendEmailVerification(user, {
+    url: `${window.location.origin}/verify-email?role=${encodeURIComponent(role)}`,
+    handleCodeInApp: false,
+  });
+}
+
+export async function signInWithGoogle() {
+  const sdk = await getFirebaseAuth();
+  const provider = new sdk.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  const result = await sdk.signInWithPopup(sdk.auth, provider);
+  return { user: result.user, idToken: await result.user.getIdToken(), sdk };
+}
+
 export async function updateFirebasePassword(password) {
   const sdk = await getFirebaseAuth();
   if (!sdk.auth.currentUser) throw new Error("Please sign in again before changing your password.");
-  if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-    throw new Error("Password must be 8+ characters with letters and numbers.");
-  }
+  if (!hasStrongPassword(password)) throw new Error(PASSWORD_ERROR);
   await sdk.updatePassword(sdk.auth.currentUser, password);
 }
 

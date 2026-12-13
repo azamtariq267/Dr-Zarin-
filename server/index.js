@@ -23,9 +23,8 @@ const app = express();
 if (process.env.NODE_ENV === "production") {
   const missing = [];
   if (!process.env.FIREBASE_PROJECT_ID) missing.push("FIREBASE_PROJECT_ID");
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) missing.push("SMTP_USER and SMTP_PASS");
   if (missing.length) {
-    console.error(`Production verification requires: ${missing.join(", ")}.`);
+    console.error(`Production authentication requires: ${missing.join(", ")}.`);
     process.exit(1);
   }
 }

@@ -6,6 +6,7 @@ import { addTimeOff, availabilityFor, removeTimeOff, saveWeekly } from "../servi
 import { createAppointment, getRow, listFor, mapAppt, postpone, removeAppointment, setStatus, setupMeeting } from "../services/appointments.js";
 import { cancelMeeting, zoomConfigured } from "../services/meetings.js";
 import { livekitConfigured } from "../services/livekit.js";
+import { imagekitConfigured } from "../services/imagekit.js";
 import { getUser, publicUser, settingsOf } from "../services/users.js";
 import { j } from "../util.js";
 
@@ -60,7 +61,7 @@ r.delete("/doctor/appointments/:id/meeting", doc, async (req, res) => {
   const w = await cancelMeeting("appointment", a.id, { remove: true });
   res.json({ ...mapAppt(await getRow(a.id), "doctor"), warning: w.warning });
 });
-r.get("/doctor/integrations", doc, (_, res) => res.json({ zoom: zoomConfigured(), livekit: livekitConfigured() }));
+r.get("/doctor/integrations", doc, (_, res) => res.json({ zoom: zoomConfigured(), livekit: livekitConfigured(), imagekit: imagekitConfigured() }));
 r.get("/doctor/appointments/:id/history", doc, async (req, res) => {
   const a = await getRow(req.params.id); if (!a || a.doctor_id !== req.user.id) throw new ApiError(404, "Appointment not found.");
   res.json((await q("SELECT e.action, e.details, e.created_at, u.name AS actor FROM appointment_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.appointment_id = ? ORDER BY e.id", [a.id])).map((e) => ({ action: e.action, details: j(e.details, {}), actor: e.actor, at: isoUtc(e.created_at) })));

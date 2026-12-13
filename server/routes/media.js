@@ -2,7 +2,8 @@ import { Router } from "express";
 import { q, one, tx } from "../db.js";
 import { requireAuth } from "../auth.js";
 import { ApiError, audit, clean, uid } from "../util.js";
-import { deleteFileIfUnreferenced, receive, storeUpload } from "../services/files.js";
+import { deleteFileIfUnreferenced, filePath, receive, storeUpload } from "../services/files.js";
+import { deletePublicMedia, imagekitConfigured, uploadPublicMedia } from "../services/imagekit.js";
 import { ITEM_SQL, PUBLISHED_SQL, VIS_FOR, mapItem, nextOrder, schedule, slugify } from "../services/media.js";
 import { viewer } from "../services/viewer.js";
 
@@ -11,6 +12,13 @@ const r = Router();
 const staff = requireAuth(["doctor", "admin"]);
 const bool = (v) => v === true || v === "true" || v === "1" || v === 1 || v === "on";
 const VIS = ["public", "trainees", "private"];
+const eligibleForCdn = (item) => item.visibility === "public" && bool(item.published) && ["image", "video"].includes(item.type);
+const canUseCdn = (item) => imagekitConfigured() && eligibleForCdn(item);
+
+async function syncPublicMedia(item, storageName, originalName) {
+  if (!canUseCdn(item)) return null;
+  return uploadPublicMedia(filePath(storageName), originalName);
+}
 
 // ---------------- public ----------------
 r.get("/slider", async (_, res) => {
@@ -101,11 +109,17 @@ r.post("/staff/media", staff, receive("file"), async (req, res) => {
   const b = req.body || {};
   const file = await storeUpload(req.file, { ownerId: req.user.id, purpose: "media", allow: ["image", "video", "document"] });
   let id;
+  let cdn;
   try {
     const f = fields({ ...b, title: b.title || file.name.replace(/\.[^.]+$/, ""), visibility: b.visibility || "private" }, { description: "", alt_text: "", published: 0, featured: 0, publish_from: null, publish_to: null });
+    cdn = await syncPublicMedia({ ...f, type: file.kind }, file.storageName, file.name);
     const cat = await categoryFrom(b); id = uid("m_");
-    await q("INSERT INTO media_items (id, title, description, alt_text, type, file_id, category_id, visibility, published, featured, sort_order, publish_from, publish_to, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [id, f.title, f.description, f.alt_text, file.kind, file.id, cat, f.visibility, f.published, f.featured, await nextOrder(), f.publish_from, f.publish_to, req.user.id]);
-  } catch (e) { await deleteFileIfUnreferenced(file.id); throw e; }
+    await q("INSERT INTO media_items (id, title, description, alt_text, type, file_id, category_id, visibility, published, featured, sort_order, publish_from, publish_to, created_by, imagekit_file_id, imagekit_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [id, f.title, f.description, f.alt_text, file.kind, file.id, cat, f.visibility, f.published, f.featured, await nextOrder(), f.publish_from, f.publish_to, req.user.id, cdn?.fileId || null, cdn?.url || null]);
+  } catch (e) {
+    if (cdn?.fileId) await deletePublicMedia(cdn.fileId).catch((cleanupError) => console.error("ImageKit cleanup after failed media creation failed:", cleanupError?.message || "unknown error"));
+    await deleteFileIfUnreferenced(file.id);
+    throw e;
+  }
   await audit(req.user.id, "media.create", "media", id, { published: !!bool(b.published), visibility: b.visibility });
   res.status(201).json(mapItem(await one(`${ITEM_SQL} WHERE m.id = ?`, [id]), { staff: true }));
 });
@@ -120,8 +134,36 @@ r.put("/staff/media/:id", staff, async (req, res) => {
   const row = await one("SELECT * FROM media_items WHERE id = ?", [req.params.id]); if (!row) throw new ApiError(404, "Media item not found.");
   const b = req.body || {}, f = fields(b);
   if ("categoryId" in b || "newCategory" in b) f.category_id = await categoryFrom(b);
+  const next = { ...row, ...f };
+  let cdn = row.imagekit_file_id ? { fileId: row.imagekit_file_id, url: row.imagekit_url } : null;
+  if (canUseCdn(next) && !cdn) {
+    const file = await one("SELECT storage_name, original_name FROM files WHERE id = ?", [row.file_id]);
+    if (file) cdn = await syncPublicMedia(next, file.storage_name, file.original_name);
+  }
+  const removeCdn = !eligibleForCdn(next) && row.imagekit_file_id;
+  if (removeCdn && !imagekitConfigured()) throw new ApiError(503, "Configure ImageKit on the server before making this CDN-backed item private or unpublished.");
   const sets = Object.keys(f).map((k) => `${k} = ?`);
-  if (sets.length) await q(`UPDATE media_items SET ${sets.join(", ")} WHERE id = ?`, [...Object.values(f), row.id]);
+  if (cdn && !row.imagekit_file_id) {
+    sets.push("imagekit_file_id = ?", "imagekit_url = ?");
+    f.imagekit_file_id = cdn.fileId;
+    f.imagekit_url = cdn.url;
+  }
+  if (removeCdn) {
+    sets.push("imagekit_file_id = NULL", "imagekit_url = NULL");
+  }
+  try {
+    if (sets.length) await q(`UPDATE media_items SET ${sets.join(", ")} WHERE id = ?`, [...Object.values(f), row.id]);
+  } catch (error) {
+    if (cdn?.fileId && !row.imagekit_file_id) await deletePublicMedia(cdn.fileId).catch((cleanupError) => console.error("ImageKit cleanup after failed media update failed:", cleanupError?.message || "unknown error"));
+    throw error;
+  }
+  if (removeCdn) {
+    try { await deletePublicMedia(row.imagekit_file_id); }
+    catch (error) {
+      await q("UPDATE media_items SET imagekit_file_id = ?, imagekit_url = ? WHERE id = ?", [row.imagekit_file_id, row.imagekit_url, row.id]);
+      throw error;
+    }
+  }
   await audit(req.user.id, "media.update", "media", row.id, { changed: Object.keys(f) });
   res.json(mapItem(await one(`${ITEM_SQL} WHERE m.id = ?`, [row.id]), { staff: true }));
 });
@@ -129,8 +171,18 @@ r.put("/staff/media/:id", staff, async (req, res) => {
 r.post("/staff/media/:id/replace", staff, receive("file"), async (req, res) => {
   const row = await one("SELECT * FROM media_items WHERE id = ?", [req.params.id]);
   if (!row) throw new ApiError(404, "Media item not found.");
+  if (row.imagekit_file_id && !imagekitConfigured()) throw new ApiError(503, "Configure ImageKit on the server before replacing this CDN-backed item.");
   const file = await storeUpload(req.file, { ownerId: req.user.id, purpose: "media", allow: ["image", "video", "document"] });
-  await q("UPDATE media_items SET file_id = ?, type = ? WHERE id = ?", [file.id, file.kind, row.id]);
+  let cdn;
+  try {
+    cdn = await syncPublicMedia({ ...row, type: file.kind }, file.storageName, file.name);
+    await q("UPDATE media_items SET file_id = ?, type = ?, imagekit_file_id = ?, imagekit_url = ? WHERE id = ?", [file.id, file.kind, cdn?.fileId || null, cdn?.url || null, row.id]);
+  } catch (error) {
+    if (cdn?.fileId) await deletePublicMedia(cdn.fileId).catch((cleanupError) => console.error("ImageKit cleanup after failed media replacement failed:", cleanupError?.message || "unknown error"));
+    await deleteFileIfUnreferenced(file.id);
+    throw error;
+  }
+  if (row.imagekit_file_id) await deletePublicMedia(row.imagekit_file_id);
   await deleteFileIfUnreferenced(row.file_id);
   await audit(req.user.id, "media.replace", "media", row.id, { file: file.id });
   res.json(mapItem(await one(`${ITEM_SQL} WHERE m.id = ?`, [row.id]), { staff: true }));
@@ -138,6 +190,7 @@ r.post("/staff/media/:id/replace", staff, receive("file"), async (req, res) => {
 
 r.delete("/staff/media/:id", staff, async (req, res) => {
   const row = await one("SELECT * FROM media_items WHERE id = ?", [req.params.id]); if (!row) throw new ApiError(404, "Media item not found.");
+  if (row.imagekit_file_id) await deletePublicMedia(row.imagekit_file_id);
   await q("DELETE FROM media_items WHERE id = ?", [row.id]);
   await deleteFileIfUnreferenced(row.file_id);
   await audit(req.user.id, "media.delete", "media", row.id, { title: row.title });
