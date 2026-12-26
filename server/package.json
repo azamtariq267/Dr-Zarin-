@@ -7,7 +7,6 @@
     "start": "node index.js",
     "migrate": "node migrate.js",
     "import-legacy": "node migrate.js --import-json",
-    "seed": "node migrate.js --seed",
     "test": "npm run test:auth && npm run test:ai && npm run test:livekit && npm run test:imagekit",
     "test:auth": "node --test tests/firebase-auth.test.mjs",
     "test:ai": "node --test tests/ai-service.test.mjs",

@@ -3,7 +3,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { applySchema, pool } from "./db.js";
-import { seedCenters, seedDemo } from "./seed.js";
+import { seedCenters } from "./seed.js";
 import { ApiError } from "./util.js";
 import authRouter from "./auth.js";
 import publicRouter from "./routes/public.js";
@@ -46,14 +46,8 @@ app.use((err, req, res, _next) => {
 
 const PORT = process.env.PORT || 5000;
 try {
-  if (process.env.NODE_ENV === "production" && process.env.SEED_DEMO === "true") {
-    throw new Error("Demo accounts cannot be seeded in production.");
-  }
   await applySchema();
   await seedCenters();
-  if (process.env.SEED_DEMO === "true") {
-    if (await seedDemo()) console.log("Seeded local demo accounts. Do not use demo credentials in production.");
-  }
   const runSessionNotifications = () => notifySessionMilestones().catch((e) => console.error("Session reminder delivery failed:", e));
   runSessionNotifications();
   setInterval(runSessionNotifications, 30_000).unref();

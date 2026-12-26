@@ -3,7 +3,7 @@ import { getAuth } from "firebase-admin/auth";
 import { ApiError } from "../util.js";
 
 const projectId = process.env.FIREBASE_PROJECT_ID;
-const SUPPORTED_PROVIDERS = new Set(["password", "google.com"]);
+const SUPPORTED_PROVIDERS = new Set(["password", "google.com", "facebook.com"]);
 
 export function isSupportedFirebaseProvider(claims) {
   return SUPPORTED_PROVIDERS.has(claims?.firebase?.sign_in_provider);

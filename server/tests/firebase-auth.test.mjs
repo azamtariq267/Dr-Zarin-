@@ -11,10 +11,11 @@ const claims = {
   firebase: { sign_in_provider: "password" },
 };
 
-test("accepts verified email/password and Google identities", () => {
+test("accepts verified email/password, Google, and Facebook identities", () => {
   assert.equal(isSupportedFirebaseProvider(claims), true);
   assert.equal(isVerifiedFirebaseIdentity(claims, user), true);
   assert.equal(isVerifiedFirebaseIdentity({ ...claims, firebase: { sign_in_provider: "google.com" } }, user), true);
+  assert.equal(isVerifiedFirebaseIdentity({ ...claims, firebase: { sign_in_provider: "facebook.com" } }, user), true);
 });
 
 test("rejects unverified and unsupported Firebase identities", () => {

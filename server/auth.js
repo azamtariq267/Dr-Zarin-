@@ -162,7 +162,7 @@ r.post("/auth/register/doctor", async (req, res) => {
 
 r.post("/auth/firebase/login", async (req, res) => {
   const claims = await verifyFirebaseIdToken(req.body?.firebaseIdToken);
-  if (!claims.uid || !isSupportedFirebaseProvider(claims)) throw new ApiError(401, "Sign in with Firebase Email/Password or Google.");
+  if (!claims.uid || !isSupportedFirebaseProvider(claims)) throw new ApiError(401, "Sign in with Firebase Email/Password, Google, or Facebook.");
   const role = req.body?.role || "patient";
   if (!["patient", "trainee", "doctor", "admin"].includes(role)) throw new ApiError(400, "Unknown account type.");
   if (claims.email_verified !== true) {

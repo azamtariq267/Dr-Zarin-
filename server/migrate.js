@@ -1,5 +1,4 @@
 // Usage:  node migrate.js                 create/upgrade the MySQL schema
-//         node migrate.js --seed          + demo accounts and default centers (only into an empty database)
 //         node migrate.js --import-json   + import accounts and data from the old data/app.json and data/db.json files
 import "dotenv/config";
 import fs from "node:fs";
@@ -7,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applySchema, pool, q, one } from "./db.js";
 import { label24 } from "./util.js";
-import { seedCenters, seedDemo } from "./seed.js";
+import { seedCenters } from "./seed.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (f) => { const p = path.join(here, "data", f); return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null; };
@@ -74,11 +73,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await q("INSERT INTO users (id, role, name, email, phone, password_hash, verified, status) VALUES (?, 'admin', ?, ?, ?, ?, 1, 'approved')", [uid("u_"), name, email.toLowerCase(), phone, bcrypt.hashSync(password, 10)]);
       console.log(`Admin ${email} created.`);
     }
-    if (flags.includes("--seed")) {
-      if (process.env.NODE_ENV === "production") throw new Error("Demo data cannot be seeded in production.");
-      await seedCenters();
-      console.log((await seedDemo()) ? "Demo data created." : "Database already has accounts - demo data skipped.");
-    }
+    if (flags.includes("--seed")) throw new Error("Demo accounts and data are no longer supported. Create real accounts through the application.");
   } catch (e) { console.error("Migration failed:", e.message); process.exitCode = 1; }
   await pool.end();
 }

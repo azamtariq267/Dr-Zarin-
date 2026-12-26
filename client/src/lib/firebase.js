@@ -71,6 +71,14 @@ export async function signInWithGoogle() {
   return { user: result.user, idToken: await result.user.getIdToken(), sdk };
 }
 
+export async function signInWithFacebook() {
+  const sdk = await getFirebaseAuth();
+  const provider = new sdk.FacebookAuthProvider();
+  provider.addScope("email");
+  const result = await sdk.signInWithPopup(sdk.auth, provider);
+  return { user: result.user, idToken: await result.user.getIdToken(), sdk };
+}
+
 export async function updateFirebasePassword(password) {
   const sdk = await getFirebaseAuth();
   if (!sdk.auth.currentUser) throw new Error("Please sign in again before changing your password.");
