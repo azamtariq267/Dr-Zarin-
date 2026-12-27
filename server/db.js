@@ -9,7 +9,8 @@ const cfg = { host: process.env.DB_HOST || "127.0.0.1", port: Number(process.env
 export const DB_NAME = process.env.DB_NAME || "zarincare";
 
 // dateStrings keeps DATE/TIME/DATETIME as plain strings, so appointment dates never shift with the server time zone.
-export const pool = mysql.createPool({ ...cfg, database: DB_NAME, waitForConnections: true, connectionLimit: 10, dateStrings: true, charset: "utf8mb4", timezone: "Z" });
+const poolSize = Math.min(100, Math.max(1, Number.parseInt(process.env.DB_POOL_SIZE || "10", 10) || 10));
+export const pool = mysql.createPool({ ...cfg, database: DB_NAME, waitForConnections: true, connectionLimit: poolSize, dateStrings: true, charset: "utf8mb4", timezone: "Z" });
 pool.on("connection", (c) => c.query("SET time_zone = '+00:00'"));
 
 export const q = async (sql, params = [], conn) => (await (conn || pool).query(sql, params))[0];

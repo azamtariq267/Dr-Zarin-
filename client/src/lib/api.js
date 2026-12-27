@@ -47,6 +47,13 @@ function responseError(data, response, action) {
   return error;
 }
 
+function handleUnauthorized(response, token, error, path) {
+  if (response.status !== 401 || !token || path.startsWith("/auth/")) return error;
+  error.sessionExpired = true;
+  window.dispatchEvent(new CustomEvent("zarincare:session-expired"));
+  return error;
+}
+
 export async function api(path, options = {}) {
   const { notify: notifyResponse = true, ...requestOptions } = options;
   const method = (requestOptions.method || "GET").toUpperCase();
@@ -65,11 +72,11 @@ export async function api(path, options = {}) {
       body: requestOptions.body && typeof requestOptions.body !== "string" ? JSON.stringify(requestOptions.body) : requestOptions.body,
     });
     const data = await readResponse(res);
-    if (!res.ok) throw responseError(data, res, "Request");
+    if (!res.ok) throw handleUnauthorized(res, token, responseError(data, res, "Request"), path);
     if (showSuccess) notify("success", successMessage(method, path, data));
     return data;
   } catch (error) {
-    throw reportError(error, notifyResponse);
+    throw reportError(error, notifyResponse && !error.sessionExpired);
   }
 }
 
@@ -87,11 +94,11 @@ export async function upload(path, formData, method = "POST", { notify: notifyRe
       body: formData,
     });
     const data = await readResponse(res);
-    if (!res.ok) throw responseError(data, res, "Upload");
+    if (!res.ok) throw handleUnauthorized(res, token, responseError(data, res, "Upload"), path);
     if (notifyResponse && shouldNotifySuccess(method.toUpperCase(), path)) notify("success", successMessage(method.toUpperCase(), path, data));
     return data;
   } catch (error) {
-    throw reportError(error, notifyResponse);
+    throw reportError(error, notifyResponse && !error.sessionExpired);
   }
 }
 
@@ -114,8 +121,9 @@ export async function uploadProgress(path, formData, onProgress, method = "POST"
         resolve(data);
         return;
       }
-      const error = responseError(data, { status: x.status, statusText: x.statusText }, "Upload");
-      reject(reportError(error, notifyResponse));
+      const response = { status: x.status, statusText: x.statusText };
+      const error = handleUnauthorized(response, token, responseError(data, response, "Upload"));
+      reject(reportError(error, notifyResponse && !error.sessionExpired));
     };
     x.send(formData);
   });

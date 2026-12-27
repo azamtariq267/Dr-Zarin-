@@ -58,7 +58,7 @@ export default function Gallery() {
           {data.items.map((m) => (
             <li key={m.id}>
               <button type="button" onClick={() => show(m)} className="group relative block aspect-[4/3] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 text-left dark:border-slate-800 dark:bg-slate-900">
-                {m.type === "video" ? <video src={assetUrl(m.url)} muted playsInline preload="metadata" aria-hidden className="size-full object-cover transition duration-500 group-hover:scale-105" /> : <img src={assetUrl(m.url)} alt={m.altText || m.title} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-105" />}
+                {m.type === "video" ? <video src={assetUrl(m.url)} muted playsInline preload="none" aria-hidden className="size-full object-cover transition duration-500 group-hover:scale-105" /> : <img src={assetUrl(m.url)} alt={m.altText || m.title} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-105" />}
                 <span className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-90" aria-hidden />
                 {m.type === "video" && <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-xs font-medium text-white"><Play size={12} fill="currentColor" /> Video</span>}
                 <span className="absolute inset-x-0 bottom-0 p-4 text-white"><span className="block font-semibold">{m.title}</span>{m.category && <span className="text-xs text-white/75">{m.category.name}</span>}</span>

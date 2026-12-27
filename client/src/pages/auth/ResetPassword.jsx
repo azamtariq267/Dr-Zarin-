@@ -9,9 +9,9 @@ export default function ResetPassword() {
     <AuthShell>
       <h2 className="text-xl font-semibold sm:text-2xl">Password reset</h2>
       {firebaseReset ? (
-        <div className="mt-5 space-y-4"><Alert tone="green">Firebase has processed the password-reset link. You can now sign in with your new password.</Alert><Link to="/login" className={`${btnPrimary} w-full`}>Go to login</Link></div>
+        <div className="mt-5 space-y-4"><Alert tone="green">Password-reset link sent to your email. You can now sign in with your new password.</Alert><Link to="/login" className={`${btnPrimary} w-full`}>Go to login</Link></div>
       ) : (
-        <div className="mt-5 space-y-4"><Alert>This page only handles password resets completed through Firebase's email link. Request a new link if needed.</Alert><Link to="/forgot-password" className={`${btnPrimary} w-full`}>Request reset link</Link></div>
+        <div className="mt-5 space-y-4"><Alert>This page only handles password resets completed through email link. Request a new link if needed.</Alert><Link to="/forgot-password" className={`${btnPrimary} w-full`}>Request reset link</Link></div>
       )}
     </AuthShell>
   );

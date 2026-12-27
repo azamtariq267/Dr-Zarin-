@@ -23,7 +23,7 @@ export default function ToastProvider({ children }) {
   return (
     <>
       {children}
-      <div className="pointer-events-none fixed right-4 top-4 z-[100] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2" aria-live="polite" aria-relevant="additions">
+      <div className="pointer-events-none fixed right-4 top-4 z-100 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2" aria-live="polite" aria-relevant="additions">
         {toasts.map((toast) => {
           const error = toast.type === "error";
           const Icon = error ? CircleX : CheckCircle2;

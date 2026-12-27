@@ -21,7 +21,7 @@ export default function MediaSlider({ items }) {
         {items.map((m, k) => (
           <Link key={m.id} to={`/gallery?item=${m.id}`} aria-hidden={k !== i} tabIndex={k === i ? 0 : -1} aria-label={`${k + 1} of ${n}: ${m.title}. Open in gallery`} className="relative block aspect-[16/9] w-full shrink-0 sm:aspect-[21/9]">
             {m.type === "video"
-              ? <video src={assetUrl(m.url)} muted playsInline preload="metadata" className="size-full object-cover" aria-label={m.altText || m.title} />
+              ? <video src={assetUrl(m.url)} muted playsInline preload="none" className="size-full object-cover" aria-label={m.altText || m.title} />
               : <img src={assetUrl(m.url)} alt={m.altText || m.title} loading={k === 0 ? "eager" : "lazy"} className="size-full object-cover" />}
             <span className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" aria-hidden />
             {m.type === "video" && <span className="absolute right-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white"><Play size={13} fill="currentColor" /> Video · opens in gallery</span>}

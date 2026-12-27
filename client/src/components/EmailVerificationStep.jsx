@@ -24,7 +24,7 @@ export default function EmailVerificationStep({ email = "", role = "patient", on
     try {
       const { sdk, user } = await getCurrentFirebaseUser();
       if (!user) {
-        if (!allowMissingUser) throw new Error("Your Firebase session has ended. Sign in again after verifying your email.");
+        if (!allowMissingUser) throw new Error("Session Expired. Sign in again after verifying your email.");
         setVerified(true);
         setInfo("If you just clicked the Firebase verification link, continue to sign in. Otherwise, sign in and resend the verification email.");
         return;
@@ -64,7 +64,7 @@ export default function EmailVerificationStep({ email = "", role = "patient", on
       setInfo(`A new verification link was sent to ${user.email || email}.`);
       setWait(30);
     } catch (error) {
-      setErr(error.message || "Could not resend the Firebase verification email.");
+      setErr(error.message || "Could not resend the  verification email.");
     } finally {
       setBusy(false);
     }

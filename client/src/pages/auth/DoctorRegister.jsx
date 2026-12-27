@@ -83,7 +83,7 @@ export default function DoctorRegister() {
     if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+      if (!firebaseConfigured) throw new Error("Authentication is not configured. Contact the site administrator.");
       const account = await createOrSignInFirebaseAccount(f.email, f.password);
       if (!account.user.emailVerified) await sendFirebaseEmailVerification(account.user, "doctor");
       const { password: _password, confirm: _confirm, ...registration } = f;

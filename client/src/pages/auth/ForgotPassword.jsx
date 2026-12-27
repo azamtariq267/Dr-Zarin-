@@ -13,7 +13,7 @@ export default function ForgotPassword() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setErr("Enter a valid email address.");
     setBusy(true);
     try {
-      if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+      if (!firebaseConfigured) throw new Error("Authentication is not configured. Contact the site administrator.");
       try {
         await sendFirebasePasswordReset(email);
       } catch (firebaseError) {

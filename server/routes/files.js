@@ -19,15 +19,23 @@ async function canView(u, f) {
 
 //read a stored file. Order of checks: signed link -> site branding -> published public media -> signed-in permission.
 r.get("/files/:id", async (req, res) => {
-  const f = await one("SELECT * FROM files WHERE id = ?", [req.params.id]);
+  const f = await one(`SELECT f.*,
+    EXISTS (
+      SELECT 1 FROM media_items m
+      WHERE m.file_id = f.id AND m.visibility = 'public' AND m.published = 1
+        AND (m.publish_from IS NULL OR m.publish_from <= UTC_TIMESTAMP())
+        AND (m.publish_to IS NULL OR m.publish_to >= UTC_TIMESTAMP())
+    ) AS public_media
+    FROM files f WHERE f.id = ?`, [req.params.id]);
   if (!f) throw new ApiError(404, "Not found.");
-  let ok = validSig(f.id, req.query.exp, req.query.sig) || f.purpose === "site";
-  if (!ok) ok = !!(await one(`SELECT 1 AS x FROM media_items m WHERE m.file_id = ? AND m.visibility = 'public' AND ${PUBLISHED_SQL}`, [f.id]));
+  const publicFile = f.purpose === "site" || !!f.public_media;
+  let ok = validSig(f.id, req.query.exp, req.query.sig) || f.purpose === "site" || !!f.public_media;
   if (!ok) { const u = await viewer(req); ok = !!u && (await canView(u, f)); }
   if (!ok) throw new ApiError(404, "Not found.");
   const inline = /^(image|video)\//.test(f.mime) || f.mime === "application/pdf";
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cache-Control", f.purpose === "site" ? "public, max-age=300" : "private, max-age=300");
+  res.setHeader("Cache-Control", publicFile ? "public, max-age=60, stale-while-revalidate=30" : "private, max-age=300");
+  res.setHeader("Accept-Ranges", "bytes");
   res.setHeader("Content-Disposition", `${inline && !req.query.download ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.original_name)}`);
   res.type(f.mime).sendFile(filePath(f.storage_name), (err) => { if (err && !res.headersSent) res.status(404).json({ message: "Not found." }); });
 });

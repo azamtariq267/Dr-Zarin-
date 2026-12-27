@@ -10,7 +10,10 @@ const doc = requireAuth("doctor");
 
 r.get("/health", async (_, res) => { await q("SELECT 1"); res.json({ ok: true }); });
 
-r.get("/doctors", async (_, res) => res.json((await approvedDoctors()).map((d) => ({ id: d.id, name: d.name, specialization: d.specialization, fee: d.fee || 3000, workplace: d.workplace || d.hospital || "" }))));
+r.get("/doctors", async (_, res) => {
+  res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=30");
+  res.json((await approvedDoctors()).map((d) => ({ id: d.id, name: d.name, specialization: d.specialization, fee: d.fee || 3000, workplace: d.workplace || d.hospital || "" })));
+});
 
 r.get("/doctors/:id/slots", async (req, res) => {
   const { date, center: ref } = req.query;
@@ -23,7 +26,10 @@ r.get("/doctors/:id/slots", async (req, res) => {
 });
 
 // ---- centers: public read of active centers; the doctor manages them ----
-r.get("/centers", async (_, res) => res.json(await listCenters()));
+r.get("/centers", async (_, res) => {
+  res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=30");
+  res.json(await listCenters());
+});
 r.get("/centers/manage", doc, async (_, res) => res.json(await listCenters({ all: true })));
 const centerBody = (b, base = {}) => {
   const c = { ...base, ...b };
@@ -49,7 +55,10 @@ r.delete("/centers/:id", doc, async (req, res) => {
 
 // ---- testimonials ----
 const mapT = (t) => ({ id: t.id, name: t.name, procedure: t.procedure_name, rating: t.rating, comment: t.comment, status: t.status, featured: !!t.featured, createdAt: isoUtc(t.created_at) });
-r.get("/testimonials", async (_, res) => res.json((await q("SELECT * FROM testimonials WHERE status = 'approved' ORDER BY featured DESC, created_at DESC")).map(mapT)));
+r.get("/testimonials", async (_, res) => {
+  res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=30");
+  res.json((await q("SELECT * FROM testimonials WHERE status = 'approved' ORDER BY featured DESC, created_at DESC")).map(mapT));
+});
 r.post("/testimonials", async (req, res) => {
   const { name, procedure, rating, comment } = req.body || {};
   if (!name || !comment || !rating) throw new ApiError(400, "Name, rating and comment are required.");

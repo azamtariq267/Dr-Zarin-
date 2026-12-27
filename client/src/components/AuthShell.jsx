@@ -14,7 +14,7 @@ export const TABS = [
 export default function AuthShell({ children, active, wide = false }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
-      <aside className="relative hidden overflow-hidden bg-gradient-to-br from-purple-900 via-purple-800 to-slate-900 text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
+      <aside className="relative hidden overflow-hidden bg-linear-to-br from-purple-900 via-purple-800 to-slate-900 text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
         <img src="/dr-zarin.jpeg" alt="" className="absolute inset-0 size-full object-cover opacity-15 mix-blend-luminosity" />
         <Link to="/" className="relative flex items-center gap-3">
           <img src={logo} alt="ZarinCare" className="size-11 rounded-full bg-white object-contain p-1" />

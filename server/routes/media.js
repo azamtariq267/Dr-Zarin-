@@ -22,12 +22,14 @@ async function syncPublicMedia(item, storageName, originalName) {
 
 // ---------------- public ----------------
 r.get("/slider", async (_, res) => {
+  res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=30");
   const rows = await q(`${ITEM_SQL} WHERE ${PUBLISHED_SQL} AND m.visibility = 'public' AND m.featured = 1 AND m.type IN ('image','video') ORDER BY m.sort_order, m.created_at DESC LIMIT 12`);
   res.json(rows.map((x) => mapItem(x)));
 });
 
 r.get("/gallery", async (req, res) => {
   const u = await viewer(req);
+  res.set("Cache-Control", u ? "private, no-store" : "public, max-age=30, stale-while-revalidate=30");
   const page = Math.max(1, Number(req.query.page) || 1), limit = Math.min(48, Math.max(1, Number(req.query.limit) || 24));
   const where = [PUBLISHED_SQL, VIS_FOR(u), "m.type IN ('image','video')"], p = [];
   if (req.query.cat) { where.push("m.category_id = ?"); p.push(String(req.query.cat)); }
@@ -39,11 +41,13 @@ r.get("/gallery", async (req, res) => {
 });
 r.get("/gallery/categories", async (req, res) => {
   const u = await viewer(req);
+  res.set("Cache-Control", u ? "private, no-store" : "public, max-age=30, stale-while-revalidate=30");
   res.json(await q(`SELECT c.id, c.name, c.slug, COUNT(m.id) AS count FROM media_categories c JOIN media_items m ON m.category_id = c.id AND ${PUBLISHED_SQL} AND ${VIS_FOR(u)} AND m.type IN ('image','video') GROUP BY c.id ORDER BY c.sort_order, c.name`));
 });
 // Exact item for deep links (?item=ID), even when it is not on the current gallery page.
 r.get("/gallery/:id", async (req, res) => {
   const u = await viewer(req);
+  res.set("Cache-Control", u ? "private, no-store" : "public, max-age=30, stale-while-revalidate=30");
   const row = await one(`${ITEM_SQL} WHERE m.id = ? AND ${PUBLISHED_SQL} AND ${VIS_FOR(u)} AND m.type IN ('image','video')`, [req.params.id]);
   if (!row) throw new ApiError(404, "This item is not available.");
   res.json(mapItem(row));

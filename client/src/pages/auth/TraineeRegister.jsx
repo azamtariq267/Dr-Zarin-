@@ -32,7 +32,7 @@ export default function TraineeRegister() {
     setErrors(e); if (Object.keys(e).length) return;
     setBusy(true);
     try {
-      if (!firebaseConfigured) throw new Error("Firebase Authentication is not configured. Contact the site administrator.");
+      if (!firebaseConfigured) throw new Error("Authentication is not configured. Contact the site administrator.");
       const account = await createOrSignInFirebaseAccount(f.email, f.password);
       if (!account.user.emailVerified) await sendFirebaseEmailVerification(account.user, "trainee");
       const { password: _password, confirm: _confirm, ...registration } = f;

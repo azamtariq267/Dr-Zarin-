@@ -7,7 +7,7 @@ import rateLimit from "express-rate-limit";
 import { q, one, tx } from "./db.js";
 import { ApiError, notify, uid } from "./util.js";
 import { sendEmail } from "./notify.js";
-import { isSupportedFirebaseProvider, isVerifiedFirebaseIdentity, verifyFirebaseIdToken } from "./services/firebase.js";
+import { isSupportedFirebaseProvider, isVerifiedFirebaseIdentity, isVerifiedSocialFirebaseIdentity, verifyFirebaseIdToken } from "./services/firebase.js";
 import { buildUser, getUser, publicUser } from "./services/users.js";
 
 const SECRET = process.env.JWT_SECRET || "dev-only-secret-change-me";
@@ -69,8 +69,10 @@ async function validateBase(b, firebaseIdentity) {
 async function registrationFirebaseIdentity(body = {}) {
   const claims = await verifyFirebaseIdToken(body?.firebaseIdToken);
   const email = String(body?.email || "").trim().toLowerCase();
-  if (!claims.uid || claims.email?.toLowerCase() !== email || claims.firebase?.sign_in_provider !== "password" || !claims.email) {
-    throw new ApiError(400, "Register with the matching Firebase email and password account.");
+  const provider = claims.firebase?.sign_in_provider;
+  if (!claims.uid || claims.email?.toLowerCase() !== email || !claims.email || !isSupportedFirebaseProvider(claims)
+      || (provider !== "password" && !isVerifiedSocialFirebaseIdentity(claims))) {
+    throw new ApiError(400, "Register with a matching Firebase Email/Password account or a verified Google or Facebook account.");
   }
   return claims;
 }

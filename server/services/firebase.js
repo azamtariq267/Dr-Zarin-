@@ -9,6 +9,11 @@ export function isSupportedFirebaseProvider(claims) {
   return SUPPORTED_PROVIDERS.has(claims?.firebase?.sign_in_provider);
 }
 
+export function isVerifiedSocialFirebaseIdentity(claims) {
+  return ["google.com", "facebook.com"].includes(claims?.firebase?.sign_in_provider)
+    && Boolean(claims?.uid && claims?.email && claims.email_verified === true);
+}
+
 export function isVerifiedFirebaseIdentity(claims, user) {
   return Boolean(
     user?.verified === true

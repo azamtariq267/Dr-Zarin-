@@ -9,7 +9,7 @@ export const config = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-export const firebaseConfigured = Object.values(config).every(Boolean);
+export const firebaseConfigured = ["apiKey", "authDomain", "projectId", "appId"].every((key) => Boolean(config[key]));
 
 let authPromise;
 export function getFirebaseAuth() {

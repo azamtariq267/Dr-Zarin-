@@ -76,7 +76,7 @@ export function Tabs({ tabs, value, onChange }) {
 
 // Table that scrolls horizontally on small screens
 export const Table = ({ head, children }) => (
-  <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
+  <div className="overflow-x-auto"><table className="w-full min-w-160 text-left text-sm">
     <thead><tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800">{head.map((h) => <th key={h} className="px-3 py-2.5 font-medium">{h}</th>)}</tr></thead>
     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{children}</tbody>
   </table></div>

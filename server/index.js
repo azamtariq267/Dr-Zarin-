@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import compression from "compression";
 import { applySchema, pool } from "./db.js";
 import { seedCenters } from "./seed.js";
 import { ApiError } from "./util.js";
@@ -29,6 +30,7 @@ if (process.env.NODE_ENV === "production") {
   }
 }
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(compression());
 // CLIENT_URL may list several origins separated by commas (e.g. your dev URL and your deployed site).
 app.use(cors({ origin: (process.env.CLIENT_URL || "http://localhost:5173").split(",").map((o) => o.trim()) }));
 app.use(express.json({ limit: "20mb" }));

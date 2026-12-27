@@ -9,8 +9,10 @@ import { DEFAULTS, GROUPS, PLATFORMS, SANITIZE, customised, loadGroups, publicSi
 const r = Router();
 const staff = requireAuth(["doctor", "admin"]);
 
-// no-cache = always revalidate (ETag), so admin edits show immediately
-r.get("/site", async (_, res) => { res.set("Cache-Control", "no-cache"); res.json(await publicSite()); });
+r.get("/site", async (_, res) => {
+  res.set("Cache-Control", "public, max-age=0, s-maxage=15, stale-while-revalidate=30");
+  res.json(await publicSite());
+});
 
 r.get("/staff/site", staff, async (_, res) => res.json({ settings: await loadGroups(), defaults: DEFAULTS, customised: await customised(), social: await socials({ all: true }), platforms: PLATFORMS }));
 
