@@ -1,4 +1,4 @@
-import { q, one } from "../db.js";
+import { q, one, tx } from "../db.js";
 import { HM, ISO, ApiError, j, label24, sqlTime12, to12, toMin, uid } from "../util.js";
 
 export const WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -15,14 +15,40 @@ export async function getCenter(ref) { if (ref === ONLINE_ID) return ONLINE; con
 
 const to24 = (h, mi, ap) => `${String((+h % 12) + (/pm/i.test(ap) ? 12 : 0)).padStart(2, "0")}:${mi}`;
 const offDay = { on: false, start: "09:00", end: "14:00", breakStart: "", breakEnd: "" };
+const timeValue = (value) => value == null ? "" : String(value).slice(0, 5);
+export function weeklyDaysFromRows(rows) {
+  return Object.fromEntries(rows.map((row) => [row.weekday, {
+    on: !!row.is_open,
+    start: timeValue(row.start_time) || offDay.start,
+    end: timeValue(row.end_time) || offDay.end,
+    breakStart: timeValue(row.break_start),
+    breakEnd: timeValue(row.break_end),
+  }]));
+}
+export function availabilityDayRows(days) {
+  return WEEK.map((weekday) => {
+    const day = days[weekday];
+    return {
+      weekday,
+      isOpen: day.on ? 1 : 0,
+      start: HM.test(day.start || "") ? day.start : null,
+      end: HM.test(day.end || "") ? day.end : null,
+      breakStart: HM.test(day.breakStart || "") ? day.breakStart : null,
+      breakEnd: HM.test(day.breakEnd || "") ? day.breakEnd : null,
+    };
+  });
+}
 function derivedDay(row) {
   const m = /(\d{1,2}):(\d{2})\s*(AM|PM)\s*[-\u2013]\s*(\d{1,2}):(\d{2})\s*(AM|PM)/i.exec(row?.hours || "");
   return m ? { on: true, start: to24(m[1], m[2], m[3]), end: to24(m[4], m[5], m[6]), breakStart: "", breakEnd: "" } : { ...offDay };
 }
 // Saved hours win; until the doctor saves, a center falls back to the timings listed on the center itself.
 export async function weeklyFor(doctorId, center) {
-  const saved = await one("SELECT slot_mins, days FROM availability_weekly WHERE doctor_id = ? AND center_id = ?", [doctorId, center.id]);
-  const sd = saved ? j(saved.days, {}) : {};
+  const [saved, normalized] = await Promise.all([
+    one("SELECT slot_mins, days FROM availability_weekly WHERE doctor_id = ? AND center_id = ?", [doctorId, center.id]),
+    q("SELECT weekday, is_open, start_time, end_time, break_start, break_end FROM availability_weekly_days WHERE doctor_id = ? AND center_id = ?", [doctorId, center.id]),
+  ]);
+  const sd = normalized.length ? weeklyDaysFromRows(normalized) : saved ? j(saved.days, {}) : {};
   const days = Object.fromEntries(WEEK.map((d) => [d, { ...derivedDay(center.schedule?.find((r) => r.day === d)), ...(sd[d] || {}) }]));
   return { source: saved ? "saved" : "center-hours", slotMins: saved?.slot_mins || 30, days };
 }
@@ -62,7 +88,14 @@ export async function saveWeekly(doctorId, centerId, { days = {}, slotMins }) {
     }
     clean[name] = x;
   }
-  await q("INSERT INTO availability_weekly (doctor_id, center_id, slot_mins, days) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE slot_mins = VALUES(slot_mins), days = VALUES(days)", [doctorId, c.id, Number(slotMins), JSON.stringify(clean)]);
+  const rows = availabilityDayRows(clean);
+  await tx(async (conn) => {
+    await q("INSERT INTO availability_weekly (doctor_id, center_id, slot_mins, days) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE slot_mins = VALUES(slot_mins), days = VALUES(days)", [doctorId, c.id, Number(slotMins), JSON.stringify(clean)], conn);
+    await q("DELETE FROM availability_weekly_days WHERE doctor_id = ? AND center_id = ?", [doctorId, c.id], conn);
+    const values = rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+    const params = rows.flatMap((row) => [doctorId, c.id, row.weekday, row.isOpen, row.start, row.end, row.breakStart, row.breakEnd]);
+    await q(`INSERT INTO availability_weekly_days (doctor_id, center_id, weekday, is_open, start_time, end_time, break_start, break_end) VALUES ${values}`, params, conn);
+  });
   return weeklyFor(doctorId, c);
 }
 export async function addTimeOff(doctorId, { from, to, reason, note = "", centerId = null }) {

@@ -36,7 +36,7 @@ npm run migrate          # create / upgrade tables (sql/schema.sql, idempotent)
 npm run import-legacy    # import accounts/appointments/payments from the old data/app.json + data/db.json
 node migrate.js --create-admin admin@example.com +923001234567 "Admin Name" "Str0ng#Password"   # extra administrator
 ```
-The base schema is in `server/sql/schema.sql`; numbered updates in `server/sql/migrations/` are applied by `npm run migrate` and are needed when setting up or upgrading the database.
+The base schema is in `server/sql/schema.sql`; numbered updates in `server/sql/migrations/` are applied by `npm run migrate` and are needed when setting up or upgrading the database. Migration `009_normalize_availability_and_indexes.sql` backfills weekly availability into weekday rows and adds composite indexes for common dashboard/history lookups; the existing JSON availability value remains synchronized for compatibility.
 
 ## Environment variables (server/.env)
 
@@ -63,7 +63,7 @@ Existing MySQL profiles and their application history are preserved. A verified 
 
 Signed-in sessions expire after 10 minutes without activity. The idle timer pauses while the app is in a background tab, while audio/video is actively playing, and on the in-app live-session route so a call or video is not interrupted. API responses for public catalog data use short cache lifetimes; private gallery responses are not cached. Video files are streamed with byte-range support rather than loaded into Node.js memory, and video previews avoid preloading full media.
 
-Response compression and cache headers reduce transfer and repeated public-data requests, but do not establish a 5,000 requests/second capacity guarantee. Capacity depends on the API host, MySQL limits, CDN, traffic mix, and load testing against production-like infrastructure. Do not increase `DB_POOL_SIZE` beyond the database's available connection budget.
+Response compression and cache headers reduce transfer and repeated public-data requests. Weekly doctor availability is stored in indexed weekday rows; composite indexes support common appointment, payment, and patient-history lookups. Indexes add some write and storage cost, and these changes do not establish a 5,000 requests/second capacity guarantee. Capacity depends on the API host, MySQL limits, CDN, traffic mix, and load testing against production-like infrastructure. Do not increase `DB_POOL_SIZE` beyond the database's available connection budget.
 
 ### Production setup
 
